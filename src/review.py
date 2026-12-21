@@ -45,7 +45,7 @@ FINAL_ACTIONS = ("CONFIRM", "MODIFY", "EXCLUDE")
 def batch_project(db, batch: str) -> str:
     row = db.execute(
         """SELECT project_label FROM processing_batches JOIN batch_projects USING(batch_id)
-                        WHERE batch_id=? AND command='match' AND processing_status='COMPLETED'""",
+                        WHERE batch_id=? AND command='match' AND processing_status IN ('COMPLETED','COMPLETED_WITH_ERRORS')""",
         (batch,),
     ).fetchone()
     if not row:
@@ -61,7 +61,7 @@ def baseline(db, project: str) -> str:
                (SELECT count(*) FROM dwelling_events e JOIN dwelling_registry d USING(dwelling_id)
                 WHERE d.project=?),
                (SELECT b.batch_id FROM processing_batches b JOIN batch_projects p USING(batch_id)
-                WHERE p.project_label=? AND b.command='match' AND b.processing_status='COMPLETED'
+                WHERE p.project_label=? AND b.command='match' AND b.processing_status IN ('COMPLETED','COMPLETED_WITH_ERRORS')
                 ORDER BY b.finished_at DESC,b.batch_id DESC LIMIT 1)
     """,
         (project, project, project),
@@ -285,6 +285,9 @@ def export(db, batch: str, output: Path, rules: dict, *, package: str | None = N
     ).fetchone()[0]
     complete = (
         bool(pages)
+        and not db.execute(
+            "SELECT 1 FROM pdf_files WHERE batch_id=? AND processing_status!='DONE'", (batch,)
+        ).fetchone()
         and not unresolved_spaces
         and not sum(pending.values())
         and not any(e["action"] == "UNSURE" for e in events.values())

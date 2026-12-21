@@ -1,4 +1,4 @@
-"""Local PDF inspection entry point for Phase 1–6."""
+"""Local PDF inspection entry point for Phase 1–8."""
 
 import argparse
 import logging
@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parent
 
 
 def parse_args(argv: list[str] | None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="住宅图纸原生文本检查 · Phase 1–6")
+    parser = argparse.ArgumentParser(description="住宅图纸原生文本检查 · Phase 1–8")
     parser.add_argument(
         "command",
         choices=(
@@ -32,6 +32,11 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
             "resolve",
             "review-export",
             "review-import",
+            "run",
+            "resume",
+            "batch-export",
+            "evaluate",
+            "annotation-template",
         ),
         help="inspect 检查文件和页面，extract 另导出原始文字表，candidates 生成待核候选，analyze 另分析干扰与尺寸",
     )
@@ -50,6 +55,7 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument(
         "--confidence-rules", type=Path, default=ROOT / "config/confidence_rules.json"
     )
+    parser.add_argument("--annotations", type=Path, help="Phase 8 人工标注 JSON")
     parser.add_argument("--debug", action="store_true", help="另存原始字符与坐标 JSONL")
     parser.add_argument("--logs", type=Path, default=ROOT / "logs")
     return parser.parse_args(argv)
@@ -61,6 +67,49 @@ def run(args: argparse.Namespace, logger: logging.Logger, batch_id: str) -> int:
     if args.db.suffix.lower() == ".pdf":
         raise ValueError("不能使用 PDF 作为数据库")
     with closing(connect(args.db)) as db:
+        if args.command in ("run", "resume", "batch-export"):
+            from src import confidence, integration
+
+            if args.command == "run":
+                integration.start(
+                    db,
+                    batch_id,
+                    args.input,
+                    args.project,
+                    args.output,
+                    settings,
+                    rules_from(args.rules),
+                    spatial.load_rules(args.spatial_rules),
+                    confidence.load(args.confidence_rules),
+                    args.debug,
+                )
+                target = batch_id
+                print(f"批次 ID {target}", flush=True)
+            else:
+                if not args.batch:
+                    raise ValueError("resume 和 batch-export 需要 --batch")
+                target = args.batch
+            location, code = integration.execute(
+                db,
+                target,
+                logger,
+                export_only=args.command == "batch-export",
+                output=args.output if args.command == "batch-export" else None,
+            )
+            print(location / "Run_Report.json")
+            return code
+        if args.command in ("evaluate", "annotation-template"):
+            from src import evaluation
+
+            if args.command == "annotation-template":
+                if not args.batch:
+                    raise ValueError("annotation-template 需要 --batch")
+                print(evaluation.template(db, args.batch, args.output))
+                return 0
+            if not args.batch or not args.annotations:
+                raise ValueError("evaluate 需要 --batch 和 --annotations")
+            print(evaluation.run(db, args.batch, args.annotations, args.output))
+            return 0
         if args.command in ("review-export", "review-import"):
             from src import confidence, review
 

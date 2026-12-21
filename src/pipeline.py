@@ -121,14 +121,16 @@ class Batch:
             try:
                 groups[digest(path)].append(path)
             except OSError as exc:
-                self._file([path], None, f"{type(exc).__name__}: {exc}")
+                self.process_file([path], None, f"{type(exc).__name__}: {exc}")
         for key, paths in groups.items():
-            self._file(paths, key)
+            self.process_file(paths, key)
         if getattr(self, "geometry", None):
             with self.db:
                 spatial.flag_repeated_sheets(self.db, self.id)
 
-    def _file(self, paths: list[Path], key: str | None, read_error: str | None = None) -> None:
+    def process_file(
+        self, paths: list[Path], key: str | None, read_error: str | None = None
+    ) -> None:
         start = perf_counter()
         path = paths[0]
         with self.db:

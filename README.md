@@ -1,6 +1,6 @@
 # Residential Unit Extraction System
 
-V1.0 开发版 · Phase 0–6。程序在本机处理原生 PDF，导出标注、几何边界、配对候选和来源证据。登记与 TEMP 生成以人工确认的空间和标注为依据。复核决定通过 JSON 导入，Excel 提供查阅。
+V1.0 开发版 · Phase 0–8 开发版。程序在本机处理原生 PDF，导出标注、几何边界、配对候选和来源证据。登记与 TEMP 生成以人工确认的空间和标注为依据。复核决定通过 JSON 导入，Excel 提供查阅。
 
 ## Windows 快速开始
 
@@ -176,3 +176,43 @@ Evidence_Scores 给出住宅号、房型、配对、楼层和空间计数五项�
 - Dwelling_Decisions 使用 CONFIRM、RETIRE 或 UNSURE。版本、区域 ID 和候选 ID 的含义与 Phase 5 相同。多个区域 ID 用英文逗号隔开。用途、重叠检查及缺失字段使用 YES/NO。保留号候选 ID 可追到 PDF。若填写无原文链接的人工住宅号，状态为 MANUAL_UNVERIFIED。合并和拆分应先写 RETIRE 行再写 CONFIRM 行。
 - 行序可调整，保留复核包 ID、机器行 ID 和表头。复核人员与理由必填。任一行无效时整次回滚。相同文件可重试。继续复核使用每次导入后导出的新工作簿。项目有更新时旧包会被拒绝。
 - INITIAL 为初始工作簿。PARTIALLY_REVIEWED 表示还有未决候选、空间或页面。候选和页面完成复核、计数吻合并且无未决空间时生成 FINAL。机读值、人工结果、来源及历史在 SQLite 和记载表中分别保留。未确认数量显示为未确定。
+
+## Phase 7 单命令批处理与恢复
+
+每个项目分别运行。run 依次执行文本检查、干扰分析、空间与配对、评分和初始复核表生成。
+
+```powershell
+.\.venv\Scripts\python.exe main.py run --project "项目甲" --input ".\input_pdfs\项目甲" --db ".\database\inspection.sqlite3" --output ".\output\项目甲" --debug
+.\.venv\Scripts\python.exe main.py resume --batch "终端显示的批次ID" --db ".\database\inspection.sqlite3"
+.\.venv\Scripts\python.exe main.py batch-export --batch "同一批次ID" --db ".\database\inspection.sqlite3" --output ".\output\项目甲"
+```
+
+Run_Report.json 是发布目录的索引，可找到 JSON、几何、候选和 Excel。输入路径、内容哈希及配置保存在 SQLite。进程中断时，使用 resume 继续尚未提交的文件。相同字节的 PDF 只处理一次，其他路径作为副本记录。恢复前会检查快照所列文件。输入已修改时，新建批次或还原原件。单文件解析失败仍会生成报告，已失败文件需要在修复文件后新建批次。若只是导出失败，可以使用 resume 或 batch-export，已入库的解析结果可复用。异常进程可能留下 .staging-* 临时目录，可供排查。退出码 0 为处理完成，1 为存在文件级处理错误，2 为参数、恢复条件或导出错误。人工回写后可用 batch-export 生成含最新复核进度的完整报告。存在文件错误会阻止 Phase 7 结果标记为 FINAL。
+
+## Phase 8 独立验证
+
+11145 与 Approved 图纸已用于此前开发和回归，归入 development。独立验收需要未用于调参的新项目和人工完整标注。应先冻结参数，独立项目一旦用于调参就归入开发集。
+
+```powershell
+.\.venv\Scripts\python.exe main.py annotation-template --batch "批次ID" --db ".\database\inspection.sqlite3" --output ".\output\assessment"
+.\.venv\Scripts\python.exe main.py evaluate --batch "批次ID" --db ".\database\inspection.sqlite3" --annotations ".\annotations.json" --output ".\output\assessment"
+```
+
+标注模板按 PDF 哈希和页码定位图纸，未填写机器预测。标注人员只保留已完整检查的页面，填写 floor、building、units 和 labels，将 complete 设为 true。已完整检查且无住宅的页面可填空数组。缺失楼栋、楼层、住宅号或房型用 JSON null。编号请写成字符串以保留前导零。单页示例字段如下。
+
+```json
+{
+  "floor": "2",
+  "building": "A",
+  "complete": true,
+  "units": [{"space": "east-1", "number": "0201", "type": "A1"}],
+  "labels": [
+    {"kind": "UNIT_ID", "value": "0201", "bbox": [100, 120, 158, 135], "requires_review": true},
+    {"kind": "UNIT_TYPE", "value": "A1", "bbox": [100, 138, 145, 151], "requires_review": true}
+  ]
+}
+```
+
+bbox 标注原始 PDF 未旋转坐标下的完整标注框，含 UNIT、TYPE 等前缀。value 填编号或房型值。对于范围层、跨页引用及图册里的重复标注，依据实际图纸选定一套规范的页面归属，避免重复登记同一住宅。独立集用 split=independent，另填 dataset_id、annotator、development_projects 和 development_hashes，记录所有用于规则开发的项目与文件。程序检查已知项目与哈希重叠。独立性、标注完整性和最终验收仍须人工审计。
+
+评估 JSON 包含待核候选的文字及位置保留率、来源追溯、楼层识别、登记结果的 P/R 与配对指标、已签核页面的数量和 TEMP 结果、复核量、处理耗时和失败案例。TEMP 和 MANUAL_UNVERIFIED 均不计入原生真实号 P/R。缺少分母显示 null，登记为空时如有真值会产生 FN。当前不自动签发独立验收结论，孤立数字的自动误确认与人工历史保留需要单独对照日志或复核记录。

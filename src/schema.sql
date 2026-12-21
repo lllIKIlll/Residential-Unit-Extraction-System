@@ -141,3 +141,9 @@ CREATE TABLE IF NOT EXISTS review_space_status (
     status TEXT NOT NULL,
     PRIMARY KEY(batch_id,space_key)
 );
+CREATE TABLE IF NOT EXISTS batch_jobs (
+    batch_id TEXT PRIMARY KEY REFERENCES processing_batches,
+    manifest TEXT NOT NULL,
+    output_path TEXT NOT NULL,
+    exported_path TEXT
+);

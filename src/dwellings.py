@@ -233,7 +233,7 @@ def apply_decisions(db, batch, data, rules, *, in_transaction=False):
             db.execute("BEGIN IMMEDIATE")
         row = db.execute(
             """SELECT project_label FROM processing_batches JOIN batch_projects USING(batch_id)
-                           WHERE batch_id=? AND command='match' AND processing_status='COMPLETED'""",
+                           WHERE batch_id=? AND command='match' AND processing_status IN ('COMPLETED','COMPLETED_WITH_ERRORS')""",
             (batch,),
         ).fetchone()
         if not row:
