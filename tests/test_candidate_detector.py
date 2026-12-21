@@ -118,14 +118,22 @@ def test_candidate_cli(tmp_path):
     )
     with closing(sqlite3.connect(tmp_path / "db")) as db:
         assert db.execute("PRAGMA foreign_key_check").fetchall() == []
+        assert db.execute("""SELECT confidence_score,confidence_level FROM text_candidates
+                             WHERE candidate_value='0010'""").fetchone() == (65, "MEDIUM")
         assert db.execute("""SELECT count(*) FROM candidate_sources JOIN text_candidates USING(candidate_id)
                              WHERE candidate_value='0010'""").fetchone() == (2,)
     rows = [
         json.loads(s)
         for s in next((tmp_path / "json").glob("*.jsonl")).read_text(encoding="utf8").splitlines()
     ]
-    assert any(r["candidate_value"] == "0010" and r["confidence_level"] == "LOW" for r in rows)
-    book = load_workbook(next((tmp_path / "excel").glob("*.xlsx")))
+    unit = next(r for r in rows if r["candidate_value"] == "0010")
+    assert (unit["confidence_level"], unit["confidence_score"]) == ("MEDIUM", 65)
+    assert unit["role_scores"]["UNIT_ID"]["evidence"]["weights"] == {
+        "explicit": 35, "format": 10, "adjacency": 20
+    }
+    book = load_workbook(
+        next(p for p in (tmp_path / "excel").glob("Candidates_*.xlsx") if "简易版" not in p.name)
+    )
     assert all(c.data_type != "f" for row in book["Candidate_Review"] for c in row)
     assert "0010" in [c.value for c in book["Candidate_Review"]["H"]]
     book.close()

@@ -1,5 +1,6 @@
 import json
 from contextlib import closing
+from pathlib import Path
 
 import pymupdf as fitz
 import pytest
@@ -137,3 +138,56 @@ def test_one_to_one_and_no_empty_denominator():
     assert evaluation._match_regions([left, right], [left], 0.5) in ({0}, {1})
     assert evaluation._match_regions([left, left], [left, left], 0.5) == {0, 1}
     assert evaluation._metrics(0, 0, 0)["recall"] is None
+
+
+def test_reexport_completed_analyze_without_original_pdf(tmp_path, capsys):
+    path = tmp_path / "floor.pdf"
+    plan(path, 1)
+    with pytest.MonkeyPatch.context() as mp:
+        mp.chdir(tmp_path)
+        args = ["--db", "batch.db", "--logs", "logs", "--output", "reports"]
+        assert main(["analyze", "--input", path.name, *args]) == 0
+        lines = capsys.readouterr().out.splitlines()
+        assert all(line.startswith(str(tmp_path)) for line in (lines[0], *lines[-3:]))
+        path.rename(tmp_path / "archived.pdf")
+        with closing(connect(tmp_path / "batch.db")) as db:
+            batch = db.execute("SELECT batch_id FROM processing_batches").fetchone()[0]
+        assert main(["batch-export", "--batch", batch, *args]) == 0
+        (marker,) = list((tmp_path / "reports").glob("Batch_*/Run_Report.json"))
+        artifacts = json.loads(marker.read_text(encoding="utf-8"))["artifacts"]
+        assert set(artifacts) == {"inspection", "analysis", "candidates", "analysis_summary"}
+        assert all((marker.parent / value).is_file() for value in artifacts.values())
+
+
+def test_inspection_status_finalize_and_debug_copy(tmp_path, capsys):
+    from openpyxl import load_workbook
+
+    path = tmp_path / "floor.pdf"
+    plan(path, 1)
+    hash_before = digest(path)
+    assert (
+        main(["reprocess", "--input", str(path), "--project", "project", *options(tmp_path)]) == 0
+    )
+    capsys.readouterr()
+    with closing(connect(tmp_path / "batch.db")) as db:
+        batch = db.execute("SELECT batch_id FROM batch_jobs").fetchone()[0]
+    assert main(["status", "--batch", batch, *options(tmp_path)]) == 0
+    status = json.loads(capsys.readouterr().out)["batches"][0]
+    assert status["planned_files"] == status["committed_files"] == 1
+    assert status["file_status_counts"] == {"DONE": 1}
+    index = Path(status["export_index"])
+    artifacts = json.loads(index.read_text(encoding="utf8"))["artifacts"]
+    path_simple = index.parent / artifacts["analysis_summary"]
+    with closing(load_workbook(path_simple, read_only=True)) as xlsx:
+        assert xlsx["住宅明细"].max_row in (None, 1)
+        assert any(
+            row[2] == "001" and row[5].startswith("待核")
+            for row in xlsx["优先待核"].iter_rows(min_row=2, values_only=True)
+        )
+    assert main(["finalize", "--batch", batch, *options(tmp_path)]) == 1
+    assert list((tmp_path / "reports").glob("*/Residential_Extraction_INITIAL.xlsx"))
+    assert main(["debug-pdf", "--batch", batch, *options(tmp_path)]) == 0
+    (annotated,) = list((tmp_path / "reports/debug").glob("*/*.pdf"))
+    with fitz.open(annotated) as doc:
+        assert any("Candidate" in a.info["content"] for a in doc[0].annots())
+    assert digest(path) == hash_before

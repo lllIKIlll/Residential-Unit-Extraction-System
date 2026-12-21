@@ -37,6 +37,12 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
             "batch-export",
             "evaluate",
             "annotation-template",
+            "status",
+            "reprocess",
+            "export",
+            "import-review",
+            "finalize",
+            "debug-pdf",
         ),
         help="inspect 检查文件和页面，extract 另导出原始文字表，candidates 生成待核候选，analyze 另分析干扰与尺寸",
     )
@@ -49,16 +55,20 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument("--config", type=Path, default=ROOT / "config/settings.json")
     parser.add_argument("--rules", type=Path, default=ROOT / "config/recognition_rules.json")
     parser.add_argument("--spatial-rules", type=Path, default=ROOT / "config/spatial_rules.json")
-    parser.add_argument("--batch", help="resolve 使用的 match 批次 ID")
+    parser.add_argument("--batch", help="目标批次 ID")
     parser.add_argument("--decisions", type=Path, help="resolve 使用的确认 JSON")
-    parser.add_argument("--review-file", type=Path, help="待导入的 Phase 6 Excel")
+    parser.add_argument("--review-file", "--file", type=Path, help="待导入的 Phase 6 Excel")
     parser.add_argument(
         "--confidence-rules", type=Path, default=ROOT / "config/confidence_rules.json"
     )
     parser.add_argument("--annotations", type=Path, help="Phase 8 人工标注 JSON")
     parser.add_argument("--debug", action="store_true", help="另存原始字符与坐标 JSONL")
     parser.add_argument("--logs", type=Path, default=ROOT / "logs")
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    args.command = {"export": "batch-export", "import-review": "review-import"}.get(
+        args.command, args.command
+    )
+    return args
 
 
 def run(args: argparse.Namespace, logger: logging.Logger, batch_id: str) -> int:
@@ -67,10 +77,35 @@ def run(args: argparse.Namespace, logger: logging.Logger, batch_id: str) -> int:
     if args.db.suffix.lower() == ".pdf":
         raise ValueError("不能使用 PDF 作为数据库")
     with closing(connect(args.db)) as db:
-        if args.command in ("run", "resume", "batch-export"):
+        if args.command == "status":
+            from src import integration
+
+            print(encode(integration.status(db, args.batch, args.project)))
+            return 0
+        if args.command == "debug-pdf":
+            from src import debug_pdf
+
+            if not args.batch:
+                raise ValueError("debug-pdf 需要 --batch")
+            for path in debug_pdf.export(db, args.batch, args.output):
+                print(path.resolve())
+            return 0
+        if args.command in ("run", "reprocess", "resume", "batch-export"):
             from src import confidence, integration
 
-            if args.command == "run":
+            if args.command in ("run", "reprocess"):
+                if args.command == "reprocess":
+                    if not args.input.is_file() or args.input.suffix.lower() != ".pdf":
+                        raise ValueError("reprocess 的 --input 须为单个 PDF")
+                    if args.batch:
+                        original = db.execute(
+                            """SELECT project_label FROM batch_projects
+                                                 WHERE batch_id=?""",
+                            (args.batch,),
+                        ).fetchone()
+                        if not original or (args.project and args.project != original[0]):
+                            raise ValueError("原批次缺失或项目不符")
+                        args.project = original[0]
                 integration.start(
                     db,
                     batch_id,
@@ -110,17 +145,22 @@ def run(args: argparse.Namespace, logger: logging.Logger, batch_id: str) -> int:
                 raise ValueError("evaluate 需要 --batch 和 --annotations")
             print(evaluation.run(db, args.batch, args.annotations, args.output))
             return 0
-        if args.command in ("review-export", "review-import"):
+        if args.command in ("review-export", "review-import", "finalize"):
             from src import confidence, review
 
-            if args.command == "review-export":
+            if args.command in ("review-export", "finalize"):
                 if not args.batch:
-                    raise ValueError("review-export 需要 --batch")
-                print(
-                    review.export(
-                        db, args.batch, args.output, confidence.load(args.confidence_rules)
-                    )
+                    raise ValueError("review-export 和 finalize 需要 --batch")
+                result = review.export(
+                    db, args.batch, args.output, confidence.load(args.confidence_rules)
                 )
+                print(result.resolve())
+                if (
+                    args.command == "finalize"
+                    and result.name != "Residential_Extraction_FINAL.xlsx"
+                ):
+                    print("尚有待复核记录，已导出当前状态。", file=sys.stderr)
+                    return 1
             else:
                 if not args.review_file:
                     raise ValueError("review-import 需要 --review-file")
@@ -147,6 +187,10 @@ def run(args: argparse.Namespace, logger: logging.Logger, batch_id: str) -> int:
             else None
         )
         batch = Batch(db, batch_id, settings, logger, rules)
+        if rules:
+            from src import confidence
+
+            batch.candidate_scoring = confidence.load(args.confidence_rules)
         if args.command in ("geometry", "match"):
             batch.geometry = spatial.load_rules(args.spatial_rules)
         state = "FAILED"
@@ -156,13 +200,13 @@ def run(args: argparse.Namespace, logger: logging.Logger, batch_id: str) -> int:
                 db, batch_id, args.output, args.command != "inspect", bool(rules)
             )
             if rules:
-                print(write_json(db, batch_id, args.output))
+                print(write_json(db, batch_id, args.output).resolve())
             if args.command in ("geometry", "match"):
                 from src.spatial_reports import write_geometry
 
-                print(write_geometry(db, batch_id, args.output))
+                print(write_geometry(db, batch_id, args.output).resolve())
             if args.debug:
-                print(write_debug(db, batch_id, args.output))
+                print(write_debug(db, batch_id, args.output).resolve())
             state = "COMPLETED_WITH_ERRORS" if batch.errors else "COMPLETED"
         finally:
             with db:
@@ -170,7 +214,13 @@ def run(args: argparse.Namespace, logger: logging.Logger, batch_id: str) -> int:
                     "UPDATE processing_batches SET finished_at=?,processing_status=? WHERE batch_id=?",
                     (now(), state, batch_id),
                 )
-    print(f"{state} | 文件处理出错 {batch.errors} | {args.db}\n{report}\n{excel}")
+    print(
+        f"{state} | 文件处理出错 {batch.errors} | {args.db.resolve()}\n{report.resolve()}\n{excel.resolve()}"
+    )
+    if rules:
+        from src.simple_excel import companion
+
+        print(companion(excel).resolve())
     return 1 if batch.errors else 0
 
 

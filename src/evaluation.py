@@ -9,6 +9,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from .database_manager import encode
+from .acceptance_audit import audit as audit_history
 from .dwellings import LATEST
 
 
@@ -299,7 +300,12 @@ def run(db, batch: str, annotations: Path, output: Path) -> Path:
                 )
             )
     diagnostics = {name: _multiset(want, have) for name, (want, have) in comparisons.items()}
-    pending = [name for name in ("isolated_numeric_false_accepts", "manual_history_retention")]
+    trail = audit_history(db, batch, project)
+    pending = [
+        name
+        for name in ("isolated_numeric_false_accepts", "manual_history_retention")
+        if trail[name] is None
+    ]
     files = db.execute(
         """SELECT count(*),avg(elapsed_seconds) FROM pdf_files WHERE batch_id=?""", (batch,)
     ).fetchone()
@@ -337,6 +343,7 @@ def run(db, batch: str, annotations: Path, output: Path) -> Path:
         source_traceability=_ratio(audit["traceable_review_rows"], audit["candidate_review_rows"]),
         low_score_fraction=_ratio(scored[1] or 0, scored[0]),
         metrics_requiring_separate_audit=pending,
+        review_trail=trail,
         files_processed=files[0],
         mean_pdf_seconds=files[1],
         failures=failures,

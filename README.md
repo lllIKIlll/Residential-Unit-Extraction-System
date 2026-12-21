@@ -1,6 +1,6 @@
 # Residential Unit Extraction System
 
-V1.0 开发版 · Phase 0–8 开发版。程序在本机处理原生 PDF，导出标注、几何边界、配对候选和来源证据。登记与 TEMP 生成以人工确认的空间和标注为依据。复核决定通过 JSON 导入，Excel 提供查阅。
+V1.0 开发版 · Phase 0–8。程序在本机处理原生 PDF，导出标注、几何边界、配对候选和来源证据。登记与 TEMP 生成以人工确认的空间和标注为依据。复核决定可通过 Excel 或 JSON 导入。
 
 ## Windows 快速开始
 
@@ -13,12 +13,21 @@ py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe -m pytest -q
 ```
 
-将开发商的原始 PDF 放入 **input_pdfs/** 或其子目录。支持中文路径、空格和大小写不同的 PDF 扩展名。建议先抽取少量有代表性的正常页、异常页和多楼层文件，人工核对文字、标题和页码后再处理整批。完整运行当前阶段选 analyze。只看候选选 candidates，仅做原始提取选 extract，仅看页面检查选 inspect。每个命令独立执行，无需依次运行。
+将开发商的原始 PDF 放入 **input_pdfs/** 或其子目录。支持中文路径、空格和大小写不同的 PDF 扩展名。建议先抽取少量有代表性的正常页、异常页和多楼层文件，人工核对文字、标题和页码后再处理整批。完整批处理使用 `run`，并传入 `--project`。每个命令独立执行。
 
 ```powershell
-.\.venv\Scripts\python.exe main.py analyze --input .\input_pdfs --output .\output --debug
+.\.venv\Scripts\python.exe main.py run --input .\input_pdfs --project "项目甲" --output .\output --debug
 .\.venv\Scripts\python.exe main.py extract --input .\input_pdfs --output .\output --debug
 ```
+
+| 命令 | 输出位置相对于 --output |
+|---|---|
+| `run` | `Batch_<批次ID>/Run_Report.json`，索引指向 Excel、候选、几何和复核工作簿 |
+| `analyze` | `excel/Analysis_<批次ID>.xlsx`、`reports/Inspection_<批次ID>.json`、`json/Candidates_<批次ID>.jsonl` |
+| `match` | `excel/Match_<批次ID>.xlsx` 以及相关分析和几何数据 |
+| `review-export` | `<复核包ID>/Residential_Extraction_<状态>.xlsx`，使用带项目标识的已完成 match 或 run 批次 |
+
+`--output "."` 指 PowerShell 当前目录。用 `--output ".\output"` 可将结果放入 `output` 子目录。请将各条示例作为一行执行。阶段分析可按需选择 `inspect`、`extract`、`candidates` 或 `analyze`。
 
 ### 一个项目有多份图纸时
 
@@ -33,7 +42,7 @@ py -3.12 -m venv .venv
 
 本地 PDF 无 32 MiB 文件大小限制，无需把单份大 PDF 拆页。聊天附件传入运行环境的限制不影响本地程序。读取期间请勿编辑原件。程序流式计算哈希，由 PyMuPDF 从路径打开并按页提取，完成后再次流式核对哈希。文件发生变动时回滚该文件的页面和文字记录并报错。
 
-单文件复跑时将 --input 改为实际文件路径，例如 `--input "D:\图纸\项目 A\第九层.pdf"`。可指定 `--db`、`--logs` 和 `--config`。默认目录相对于项目根，显式相对路径相对于命令所在目录。运行 `python main.py --help` 查看参数。未实现后续阶段的 run、import-review 和 finalize 命令。
+单文件复跑时将 --input 改为实际文件路径，例如 `--input "D:\图纸\项目 A\第九层.pdf"`。可指定 `--db`、`--logs` 和 `--config`。默认目录相对于项目根，显式相对路径相对于命令所在目录。运行 `python main.py --help` 查看参数。Excel 回写使用 `review-import`，输出状态由复核进度决定。
 
 云环境或 Linux 在根目录执行以下命令。已安装依赖时可从测试开始。
 
@@ -41,7 +50,7 @@ py -3.12 -m venv .venv
 python -m venv .venv
 .venv/bin/python -m pip install -r requirements.txt
 .venv/bin/python -m pytest -q
-.venv/bin/python main.py analyze --input ./input_pdfs --output ./output --debug
+.venv/bin/python main.py run --input ./input_pdfs --project example --output ./output --debug
 ```
 
 ## 如何检查结果
@@ -93,7 +102,7 @@ python -m venv .venv
 打开 output/excel/Analysis_批次ID.xlsx。按以下顺序复核。
 
 1. File_Report 和 Page_Report 检查错误、楼层范围、页码与文本层。页面质量和候选状态独立。
-2. Candidate_Review 包含全部待核行，均为 LOW。先按复核分组筛选显式前缀、前缀邻接和描述邻接，再检查语义冲突、尺寸链和其他待核。带数字和无数字标注都可能有意义。BED、面积和相邻 TYPE 只说明上下文。
+2. Candidate_Review 分别显示住宅号与房型的证据分、参与评分的因素和限制原因。“候选最高等级”取该行适用角色中的最高等级，复核状态独立保存。默认 MEDIUM 从 65 分开始，HIGH 从 85 分开始。先按复核分组筛选显式前缀、前缀邻接和描述邻接，再检查语义冲突、尺寸链和其他待核。带数字和无数字标注都可能有意义。BED、面积和相邻 TYPE 只说明上下文。
 3. Exclusion_Log 记录按明确语义、图例字段或尺寸链排除的文字。排除是规则判断，可能有误，仍需抽查。同文其他位置独立判定。Context 保存其余上下文，Raw_Text 保留所有原始对象。
 4. Dimension_Risk 展示风险或附近有候选线段的标注，包含角度、端点、共线、平行、粗线距离、字距样式和可用时的反算结果。这张表与待核和排除表有重叠。Scale_Check 说明每页比例、单位、冲突及未启用原因。
 5. 用同批次候选 ID 回查 output/json/Candidates_批次ID.jsonl。用来源文字 ID 在 Raw_Text 查看未旋转页坐标和字体。--debug 额外导出字符级 JSONL。SQLite 的 processing_batches.settings 保存参数快照，pdf_pages.scale_source 保存校准证据。批次 ID、项目分组和页码应同时保留，不要跨数据库直接合并候选 ID。
@@ -216,3 +225,29 @@ Run_Report.json 是发布目录的索引，可找到 JSON、几何、候选和 E
 bbox 标注原始 PDF 未旋转坐标下的完整标注框，含 UNIT、TYPE 等前缀。value 填编号或房型值。对于范围层、跨页引用及图册里的重复标注，依据实际图纸选定一套规范的页面归属，避免重复登记同一住宅。独立集用 split=independent，另填 dataset_id、annotator、development_projects 和 development_hashes，记录所有用于规则开发的项目与文件。程序检查已知项目与哈希重叠。独立性、标注完整性和最终验收仍须人工审计。
 
 评估 JSON 包含待核候选的文字及位置保留率、来源追溯、楼层识别、登记结果的 P/R 与配对指标、已签核页面的数量和 TEMP 结果、复核量、处理耗时和失败案例。TEMP 和 MANUAL_UNVERIFIED 均不计入原生真实号 P/R。缺少分母显示 null，登记为空时如有真值会产生 FN。当前不自动签发独立验收结论，孤立数字的自动误确认与人工历史保留需要单独对照日志或复核记录。
+
+若先前的 `analyze` 已执行完成，且仍保有原 SQLite 数据库，可以按原报告中的批次 ID 重新导出 Excel、候选 JSONL 和检查报告。重新导出的文件放在新的批次目录，终端显示完整路径。
+
+```powershell
+.\.venv\Scripts\python.exe main.py batch-export --batch "<原批次ID>" --db ".\database\inspection.sqlite3" --output ".\output\recovered"
+```
+
+## 简易 Excel 和批次收尾
+
+候选、分析、配对及复核命令生成详细 Excel 时，会在同一级目录另存 `*_简易版.xlsx`。从 `run` 或 `batch-export` 的 `Run_Report.json` 可找到 `analysis_summary` 与可用时的 `review_summary`。复核版的「住宅明细」显示项目当前登记的住宅。尚未登记的批次可以查看「优先待核」，其中保留显式标注和有邻接证据的线索。单条标注的角色有歧义时，值保留在「来源标注」列。候选行不能作为住宅计数，回写仍使用带绿色输入栏的详细复核表。
+
+```powershell
+python .\main.py status --batch "<批次ID>" --db ".\database\inspection.sqlite3"
+python .\main.py reprocess --batch "<原批次ID>" --input ".\input_pdfs\单份.pdf" --db ".\database\inspection.sqlite3" --output ".\output\retry"
+python .\main.py finalize --batch "<批次ID>" --db ".\database\inspection.sqlite3" --output ".\output\review"
+python .\main.py debug-pdf --batch "<批次ID>" --db ".\database\inspection.sqlite3" --output ".\output\audit"
+```
+
+status 输出批次处理状态、已落库文件数及发布索引。reprocess 继承原批次项目并为指定 PDF 创建新批次。finalize 重新生成当前工作簿，有待决项时返回 1 并保留当前复核状态。export 是 batch-export 的别名，import-review --file 等同 review-import --review-file。
+
+debug-pdf 读取已入库的证据，仅保存带批注的副本。红色为排除文字，黄色为待核，蓝色为房型，绿色为高分住宅号候选，青色线为边界，紫色为已登记 TEMP 区域。文件路径或哈希变更时请恢复原 PDF 后再生成。评分和批注用于查阅。
+
+evaluate 的 review_trail 提供导入记录与事件历史的核对，并报告缺少复核依据的孤立数字登记。没有对应样本时返回 null。独立真实验收仍需人工标注和核对。
+
+
+**如何核对重复楼层**　详细分析表的 `Floor_Index` 和简易版的「图示楼层索引」按批次、楼栋和图示楼层合并列出来源。例如同一页上写有 `LEVEL 6 - 30` 和 `LEVEL 06-30 - TYPICAL`，每个图示楼层只引用该页一次。另有第 8 层修订图时，索引中第 8 层会列出两个来源。楼栋为空表示归属待核。图示覆盖仅供核对，登记实际住宅和生成 TEMP 仍需确认。重新运行 `analyze` 或 `run` 会从 PDF 提取范围；旧批次的 `batch-export` 依据原批次保存的楼层证据导出。

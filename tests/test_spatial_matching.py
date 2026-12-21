@@ -71,7 +71,12 @@ def test_geometry_and_pair_evidence(plan):
 
 
 def load_book(directory):
-    return closing(load_workbook(next((directory / "excel").glob("Match_*.xlsx")), read_only=True))
+    return closing(
+        load_workbook(
+            next(p for p in (directory / "excel").glob("Match_*.xlsx") if "简易版" not in p.name),
+            read_only=True,
+        )
+    )
 
 
 def manifest(db, folder, key, item):

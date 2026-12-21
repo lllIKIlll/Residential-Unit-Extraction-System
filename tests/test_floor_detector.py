@@ -83,3 +83,49 @@ def test_ground_on_second_line_of_plan_title(settings):
     assert result.evidence["lines"]["8:1"]["preceding_title"] == title
     for lines in ({"8:0": title, "9:0": "GROUND"}, {"8:0": "LEGEND PLAN -", "8:1": "GROUND"}):
         assert detect(lines, Path("plan.pdf"), settings).floor is None
+
+
+@pytest.mark.parametrize("title", ["LEVEL 06-30 - TYPICAL", "6–30楼平面图", "6/F TO 30/F", "LEVELS 06 TO 30"])
+def test_documented_range(title, settings):
+    loc = detect({"0:0": title, "1:0": title}, Path("sheet.pdf"), settings)
+    assert loc.floor is None
+    assert loc.evidence["coverage"] == "6-30"
+    assert loc.evidence["members"] == list(range(6, 31))
+
+
+def test_floor_list_split_title_and_overlap(settings):
+    loc = detect({"0:0": "LEVELS", "0:1": "6-8, 8 & 12"}, Path("sheet.pdf"), settings)
+    assert loc.evidence["members"] == [6, 7, 8, 12]
+    mixed = detect({"0:0": "LEVEL 6-30", "1:0": "LEVEL 31"}, Path("plan.pdf"), settings)
+    assert mixed.floor is None and "coverage" not in mixed.evidence
+
+
+def test_roof_plan(settings):
+    assert detect({"0:1": "ROOF PLAN"}, Path("sheet.pdf"), settings).floor == "ROOF"
+
+
+def test_overlapping_drawings_share_index_row(tmp_path):
+    import sqlite3
+    import json
+    from src.floor_index import rows
+
+    with sqlite3.connect(":memory:") as db:
+        db.executescript("""
+        CREATE TABLE pdf_files(file_id,batch_id,file_name,file_path);
+        CREATE TABLE pdf_pages(file_id,building_id,floor_id,floor_evidence,page_number,floor_confidence);
+        INSERT INTO pdf_files VALUES(1,'batch','plan.pdf','plan.pdf'),(2,'batch','rev.pdf','rev.pdf');
+        """)
+        db.executemany("INSERT INTO pdf_pages VALUES(?,?,?,?,?,?)", [
+            (1, "A", None, json.dumps({"coverage":"6-8","members":[6,7,8]}), 1, None),
+            (2, "A", "7", "{}", 1, 90), (2, "B", "7", "{}", 2, 90)])
+        data = list(rows(db, "batch"))
+    assert [r[:3] for r in data] == [("A","6",1),("A","7",2),("A","8",1),("B","7",1)]
+    assert "plan.pdf" in data[1][-1] and "rev.pdf" in data[1][-1]
+
+
+def test_ambiguous_number_and_typical_note(settings):
+    loc = detect({"0:0": "B1", "1:0": "TYPICAL WALL THICKNESS",
+                  "2:0": "LEVEL 4 FLOOR PLAN"}, Path("sheet.pdf"), settings)
+    assert loc.floor == "4"
+    loc = detect({}, Path("LEVEL 6 - 30.pdf"), settings)
+    assert loc.evidence["coverage"] == "6-30"

@@ -5,6 +5,7 @@ import sqlite3
 from pathlib import Path
 from typing import Iterator
 
+from . import confidence
 from .candidate_detector import Candidate
 from .database_manager import encode
 
@@ -36,7 +37,7 @@ def save(db: sqlite3.Connection, page_id: int, candidates: list[Candidate]) -> l
                 "AXIS" in tags,
                 "LEGEND" in tags,
                 "DOOR_WINDOW" in tags,
-                "LOW" if c.status == "REVIEW" else None,
+                None,
                 encode(c.positive),
                 encode(c.negative),
                 c.status,
@@ -60,17 +61,27 @@ def save(db: sqlite3.Connection, page_id: int, candidates: list[Candidate]) -> l
 def records(db: sqlite3.Connection, batch: str, status: str | None = None) -> Iterator[dict]:
     query = """
         SELECT b.project_label,f.file_name,f.file_hash,p.page_number,p.floor_id,p.building_id,
-               p.text_layer_status,t.font_name,t.font_size,t.text_direction,c.*
+               json_extract(p.floor_evidence,'$.coverage') AS floor_coverage,p.text_layer_status,l.assignment,s.boundary_status,t.font_name,t.font_size,t.text_direction,c.*
         FROM pdf_files f LEFT JOIN batch_projects b USING(batch_id)
         JOIN pdf_pages p USING(file_id) JOIN text_candidates c USING(page_id)
         JOIN pdf_text_objects t ON t.text_id=c.text_id
+        LEFT JOIN spatial_labels l USING(candidate_id,page_id)
+        LEFT JOIN spatial_regions s ON s.page_id=p.page_id AND s.region_key=l.region_key
         WHERE f.batch_id=?
     """
     if status:
         query += " AND c.decision_status=?"
     query += " ORDER BY f.file_id,p.page_number,c.candidate_id"
+    snapshot = db.execute("SELECT settings FROM processing_batches WHERE batch_id=?", (batch,)).fetchone()
+    settings = json.loads(snapshot[0]) if snapshot else {}
+    rules = settings.get("candidate_scoring") or settings.get("scoring") or confidence.load(confidence.DEFAULT)
     for row in db.execute(query, (batch, status) if status else (batch,)):
         data = dict(row)
+        scores = confidence.role_scores(row, rules)
+        data["role_scores"] = scores
+        best = confidence.best_score(scores)
+        data["confidence_level"] = best.get("grade")
+        data["confidence_score"] = best.get("score")
         for k in (
             "text_direction",
             "candidate_categories",
@@ -115,8 +126,8 @@ def focus(r: dict) -> str:
 
 HEADERS = (
     "候选ID 文件名 页码 楼层 楼栋 原始文字片段 规范标注 待核值 前缀类别 可能类别 复核分组 "
-    "状态 置信度 支持证据 冲突证据 复核说明 排除原因 来源文字ID 来源坐标pt 字体 字号 "
-    "文字方向 证据明细 文本层状态 项目标识"
+    "状态 候选最高等级 支持证据 冲突证据 复核说明 排除原因 来源文字ID 来源坐标pt 字体 字号 "
+    "文字方向 证据明细 文本层状态 项目标识 住宅号证据分 房型证据分 分角色评分明细 图示楼层"
 )
 
 
@@ -148,6 +159,9 @@ def sheet_rows(db: sqlite3.Connection, batch: str, status: str) -> Iterator[tupl
             encode(r["details"]),
             r["text_layer_status"],
             r["project_label"],
+            *(r["role_scores"].get(role, {}).get("score") for role in ("UNIT_ID", "UNIT_TYPE")),
+            encode(r["role_scores"]),
+            r["floor_coverage"],
         )
 
 

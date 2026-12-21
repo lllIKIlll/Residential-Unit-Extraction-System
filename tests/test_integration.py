@@ -338,7 +338,9 @@ def test_analysis_report_and_source_history(tmp_path):
             data = json.loads(sources)[source_order]
             assert data["raw"] == raw[start:end]
             assert data["char_ids"] == [x["id"] for x in json.loads(chars)[start:end]]
-    book = load_workbook(next((tmp_path / "结果/excel").glob("Analysis_*.xlsx")))
+    book = load_workbook(
+        next(p for p in (tmp_path / "结果/excel").glob("Analysis_*.xlsx") if "简易版" not in p.name)
+    )
     assert {"Candidate_Review", "Scale_Check", "Dimension_Risk", "Exclusion_Log"} <= set(
         book.sheetnames
     )

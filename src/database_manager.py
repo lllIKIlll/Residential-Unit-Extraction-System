@@ -61,7 +61,7 @@ def save_page(db: sqlite3.Connection, file_id: int, page: fitz.Page,
             file_id, page.number + 1, box.width, box.height, page.rotation,
             "MuPDF unrotated pt, top-left, +x right, +y down",
             encode(tuple(page.rotation_matrix)), encode(tuple(page.transformation_matrix)),
-            location.building, location.floor, location.source, "\n".join(titles) or None,
+            location.building, location.floor, location.source, "\n".join(dict.fromkeys(titles)) or None,
             location.confidence, encode(location.evidence), encode(location.issues),
             check.status, state, encode(check.metrics), encode(check.reasons)
         )).lastrowid

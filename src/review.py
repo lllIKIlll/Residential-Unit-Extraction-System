@@ -521,6 +521,9 @@ def export(db, batch: str, output: Path, rules: dict, *, package: str | None = N
         ),
     )
     book.save(path)
+    from .simple_excel import export as export_simple
+
+    export_simple(db, batch, path, reviewed=True)
     return path
 
 

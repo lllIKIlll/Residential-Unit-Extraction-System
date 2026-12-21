@@ -79,6 +79,17 @@ def test_review_cli_manual_number_and_retry(plan, tmp_path):  # noqa: F811
         values = list(book["Residential_Details"].values)
         assert "MANUAL_UNVERIFIED" in values[1] and "0001" in values[1]
 
+    from src.acceptance_audit import audit
+    from src.simple_excel import companion
+
+    trail = audit(db, batch, "site")
+    assert trail["manual_history_retention"] == 1
+    assert trail["numeric_registrations_checked"] == 1
+    assert trail["isolated_numeric_false_accepts"] == 0
+    with closing(load_workbook(companion(report), read_only=True)) as book:
+        (row,) = book["住宅明细"].iter_rows(min_row=2, values_only=True)
+        assert row[2] is None and row[5] == "人工录入待验证" and row[8] == "0001"
+
 
 def test_review_stale_formula_and_final(plan):  # noqa: F811
     db, folder = plan

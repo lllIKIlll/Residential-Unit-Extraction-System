@@ -19,6 +19,7 @@ from .models import Settings
 from .pipeline import Batch
 from .report_generator import generate, write_debug
 from .spatial_reports import write_geometry
+from .simple_excel import companion
 
 
 @contextmanager
@@ -99,19 +100,19 @@ def _publish(db, batch, root, cfg, *, use_checkpoint) -> Path:
     staging = root / f".staging-{uuid4().hex}"
     staging.mkdir(parents=True)
     report, excel = generate(db, batch, staging, True, True)
-    artifacts = dict(
-        inspection=report,
-        analysis=excel,
-        candidates=write_json(db, batch, staging),
-        geometry=write_geometry(db, batch, staging),
-        review=review.export(db, batch, staging / "review", cfg["scoring"]),
-    )
-    if cfg["debug"]:
+    artifacts = dict(inspection=report, analysis=excel, candidates=write_json(db, batch, staging))
+    if use_checkpoint or "scoring" in cfg:
+        artifacts["geometry"] = write_geometry(db, batch, staging)
+        artifacts["review"] = review.export(db, batch, staging / "review", cfg["scoring"])
+    artifacts["analysis_summary"] = companion(excel)
+    if "review" in artifacts:
+        artifacts["review_summary"] = companion(artifacts["review"])
+    if cfg.get("debug"):
         artifacts["characters"] = write_debug(db, batch, staging)
     meta = dict(
         db.execute(
             """SELECT b.*,p.project_label FROM processing_batches b
-                              JOIN batch_projects p USING(batch_id) WHERE batch_id=?""",
+                              LEFT JOIN batch_projects p USING(batch_id) WHERE batch_id=?""",
             (batch,),
         ).fetchone()
     )
@@ -148,7 +149,25 @@ def execute(db: sqlite3.Connection, batch: str, logger, *, export_only=False, ou
             (batch,),
         ).fetchone()
         if job is None:
-            raise ValueError("找不到可恢复的 run 批次")
+            if export_only:
+                legacy = db.execute(
+                    "SELECT command,settings,processing_status FROM processing_batches WHERE batch_id=?",
+                    (batch,),
+                ).fetchone()
+                if (
+                    legacy
+                    and legacy["command"] == "analyze"
+                    and legacy["processing_status"] in ("COMPLETED", "COMPLETED_WITH_ERRORS")
+                ):
+                    folder = _publish(
+                        db,
+                        batch,
+                        Path(output).resolve(),
+                        json.loads(legacy["settings"]),
+                        use_checkpoint=False,
+                    )
+                    return folder, int(legacy["processing_status"] == "COMPLETED_WITH_ERRORS")
+            raise ValueError("需要已完成的 analyze 批次或通过 run 创建的批次")
         root = Path(output or job["output_path"]).resolve()
         cfg = json.loads(job["settings"])
         terminal = ("COMPLETED", "COMPLETED_WITH_ERRORS")
@@ -158,6 +177,7 @@ def execute(db: sqlite3.Connection, batch: str, logger, *, export_only=False, ou
             if cfg["pymupdf"] != fitz.VersionBind:
                 raise ValueError("PyMuPDF 版本与批次快照不符")
             worker = Batch(db, batch, Settings(**cfg["settings"]), logger, cfg["recognition"])
+            worker.candidate_scoring = cfg["scoring"]
             worker.geometry = cfg["spatial"]
             worker.analyze = worker.match = True
             files = json.loads(job["manifest"])
@@ -201,3 +221,41 @@ def execute(db: sqlite3.Connection, batch: str, logger, *, export_only=False, ou
             ).fetchone()[0]
             == "COMPLETED_WITH_ERRORS"
         )
+
+
+def status(db: sqlite3.Connection, batch: str | None, project: str | None) -> dict:
+    """Return committed file checkpoints and the state of the published export."""
+    if batch:
+        batch = UUID(batch).hex
+    rows = db.execute(
+        """
+        SELECT b.batch_id,b.command,b.processing_status,b.started_at,b.finished_at,
+               p.project_label,j.manifest,j.exported_path,j.output_path
+        FROM processing_batches b LEFT JOIN batch_projects p USING(batch_id)
+        LEFT JOIN batch_jobs j USING(batch_id)
+        WHERE (? IS NULL OR b.batch_id=?) AND (? IS NULL OR p.project_label=?)
+        ORDER BY b.started_at DESC,b.batch_id DESC
+    """,
+        (batch, batch, project, project),
+    ).fetchall()
+    if batch and not rows:
+        raise ValueError("找不到指定批次")
+    results = []
+    for row in rows:
+        result = dict(row)
+        manifest = result.pop("manifest")
+        counts = dict(
+            db.execute(
+                """SELECT processing_status,count(*) FROM pdf_files
+                                    WHERE batch_id=? GROUP BY 1""",
+                (row["batch_id"],),
+            )
+        )
+        result["file_status_counts"] = counts
+        result["committed_files"] = sum(counts.values())
+        result["planned_files"] = len(json.loads(manifest)) if manifest is not None else None
+        checkpoint = row["exported_path"]
+        report = Path(checkpoint) / "Run_Report.json" if checkpoint else None
+        result["export_index"] = str(report) if report and report.is_file() else None
+        results.append(result)
+    return {"batches": results}

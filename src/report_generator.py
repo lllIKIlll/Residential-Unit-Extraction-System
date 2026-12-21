@@ -5,7 +5,7 @@ import sqlite3
 from collections.abc import Iterator
 from pathlib import Path
 
-from . import candidate_store, excel_exporter
+from . import candidate_store, excel_exporter, floor_index
 from .database_manager import encode
 
 FILES = """
@@ -23,7 +23,8 @@ PAGES = """
 SELECT f.file_id,f.file_name,p.page_id,p.page_number,p.page_width,p.page_height,p.rotation,
        p.building_id,p.floor_id,p.floor_source,p.floor_raw_text,p.floor_confidence,
        p.review_reasons,p.floor_evidence,p.text_layer_status,p.reasons,p.metrics,
-       p.coordinate_system,p.rotation_matrix,p.pdf_to_page_matrix,b.project_label
+       p.coordinate_system,p.rotation_matrix,p.pdf_to_page_matrix,b.project_label,
+       json_extract(p.floor_evidence,'$.coverage') AS floor_coverage
 FROM pdf_files f LEFT JOIN batch_projects b USING(batch_id) JOIN pdf_pages p USING(file_id)
 WHERE f.batch_id=? ORDER BY f.file_id,p.page_number
 """
@@ -100,6 +101,7 @@ def generate(
     )
     extra = []
     if candidates:
+        extra.append(("Floor_Index", floor_index.HEADERS, floor_index.rows(db, batch_id)))
         stages = [("REVIEW", "Candidate_Review"), ("CONTEXT", "Context")]
         if command in ("analyze", "geometry", "match"):
             stages.append(("EXCLUDED", "Exclusion_Log"))
@@ -132,6 +134,10 @@ def generate(
         db.execute(OBJECTS, (batch_id,)) if raw else None,
         extra,
     )
+    if candidates:
+        from .simple_excel import export as export_simple
+
+        export_simple(db, batch_id, excel)
     return report, excel
 
 

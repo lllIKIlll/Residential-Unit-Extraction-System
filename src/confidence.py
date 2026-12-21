@@ -73,6 +73,38 @@ def candidate(row, role: str, rules: dict) -> tuple:
     return score(rules, signals, blockers)
 
 
+def role_scores(row, rules):
+    scores = {}
+    if row["decision_status"] == "REVIEW":
+        for role, flag in (("UNIT_ID", "is_unit_candidate"), ("UNIT_TYPE", "is_type_candidate")):
+            if row[flag]:
+                value, grade, evidence = candidate(row, role, rules)
+                scores[role] = dict(score=value, grade=grade, evidence=evidence)
+    return scores
+
+
+def best_score(scores):
+    return max(scores.values(), key=lambda result: result["score"], default={})
+
+
+def save_page_scores(db, page_id, rules):
+    """Store the strongest supported role grade after spatial processing."""
+    candidates = db.execute(
+        """SELECT c.*,p.text_layer_status,l.assignment,s.boundary_status
+           FROM text_candidates c JOIN pdf_pages p USING(page_id)
+           LEFT JOIN spatial_labels l USING(candidate_id,page_id)
+           LEFT JOIN spatial_regions s ON s.page_id=p.page_id AND s.region_key=l.region_key
+           WHERE c.page_id=? AND c.decision_status='REVIEW'""", (page_id,)
+    )
+    updates = []
+    for row in candidates:
+        best = best_score(role_scores(row, rules))
+        updates.append((best.get("score"), best.get("grade"), row["candidate_id"]))
+    db.executemany(
+        "UPDATE text_candidates SET confidence_score=?,confidence_level=? WHERE candidate_id=?", updates
+    )
+
+
 def score_batch(db, batch, package, rules):
     def put(kind, ref, result):
         n, grade, evidence = result

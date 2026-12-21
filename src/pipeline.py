@@ -10,7 +10,7 @@ from time import perf_counter
 import pymupdf as fitz
 
 from . import candidate_detector, candidate_store, dimension_analyzer, noise_filter
-from . import spatial
+from . import confidence, spatial
 from .database_manager import encode, now, save_page, savepoint
 from .file_manager import digest, discover
 from .floor_detector import detect
@@ -25,6 +25,11 @@ def _metadata(lines: dict[str, str], paths: list[Path], settings: Settings) -> L
         return location
     names = [detect({}, path, settings).evidence["filename"] for path in paths]
     location.evidence["all_filenames"] = names
+    if location.evidence.get("coverage_source") == "FILENAME":
+        scopes = {name["coverage"] for name in names if name["coverage"] or name["floors"] or name["multi"]}
+        if len(scopes) > 1:
+            for key in ("coverage", "members", "coverage_source"):
+                location.evidence.pop(key, None)
     for key in ("floors", "buildings"):
         values = {v for name in names for v in name[key]}
         if len(values) > 1 or (key == "floors" and any(n["multi"] for n in names)):
@@ -50,6 +55,7 @@ class Batch:
         rules: dict | None = None,
     ):
         self.rules = rules
+        self.candidate_scoring = confidence.load(confidence.DEFAULT) if rules else None
         self.db = db
         self.id = batch_id
         self.settings = settings
@@ -101,6 +107,7 @@ class Batch:
                             settings=asdict(self.settings),
                             pymupdf=fitz.VersionBind,
                             recognition=self.rules,
+                            candidate_scoring=self.candidate_scoring,
                             spatial=getattr(self, "geometry", None),
                         )
                     ),
@@ -249,6 +256,7 @@ class Batch:
                                     check.status == Status.USABLE,
                                     self.match,
                                 )
+                            confidence.save_page_scores(self.db, page_id, self.candidate_scoring)
                     except Exception as exc:
                         error = f"候选分析失败 {type(exc).__name__}: {exc}"
                         check = Assessment(Status.ERROR, [error], check.metrics)
