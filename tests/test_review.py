@@ -1,0 +1,132 @@
+from contextlib import closing
+
+import pytest
+from openpyxl import load_workbook
+from test_spatial_matching import plan  # noqa: F401
+
+from main import ROOT, main
+from src import confidence, review, spatial
+
+
+def package(db, folder):
+    batch = db.execute("SELECT batch_id FROM processing_batches").fetchone()[0]
+    return review.export(db, batch, folder, confidence.load(confidence.DEFAULT))
+
+
+def edit(sheet, row, values):
+    headers = {cell.value: cell.column for cell in sheet[1]}
+    for name, value in values.items():
+        sheet.cell(row, headers[name]).value = value
+
+
+def test_confidence_caps():
+    cfg = confidence.load(confidence.DEFAULT)
+    signals = ["explicit", "adjacency", "inside", "closed", "repetition", "format"]
+    assert confidence.score(cfg, signals)[:2] == (100, "HIGH")
+    score, grade, evidence = confidence.score(cfg, signals, ["轴号疑点"])
+    assert score == cfg["medium"] - 1 and grade == "LOW"
+    assert evidence["blockers"] == ["轴号疑点"]
+
+
+def test_review_cli_manual_number_and_retry(plan, tmp_path):  # noqa: F811
+    db, _ = plan
+    batch = db.execute("SELECT batch_id FROM processing_batches").fetchone()[0]
+    args = [
+        "--db",
+        str(tmp_path / "db.sqlite"),
+        "--output",
+        str(tmp_path),
+        "--logs",
+        str(tmp_path / "logs"),
+    ]
+    assert main(["review-export", "--batch", batch, *args]) == 0
+    (path,) = tmp_path.glob("*/Residential_Extraction_INITIAL.xlsx")
+    region = db.execute("""SELECT l.region_key,l.page_id,l.candidate_id FROM spatial_labels l
+                            JOIN text_candidates c USING(candidate_id)
+                            WHERE c.candidate_value='B1'""").fetchone()
+    with closing(load_workbook(path)) as book:
+        sh = book["Dwelling_Decisions"]
+        edit(
+            sh,
+            2,
+            {
+                "人工决定": "CONFIRM",
+                "页面ID": region["page_id"],
+                "楼栋": "A",
+                "楼层": "9",
+                "空间键": "east",
+                "当前版本": 0,
+                "区域ID列表": region["region_key"],
+                "型候选ID": region["candidate_id"],
+                "人工住宅号": "0001",
+                "确认住宅用途": "YES",
+                "核对跨图重叠": "YES",
+                "复核人员": "reviewer",
+                "复核理由": "sample",
+            },
+        )
+        book.save(path)
+    for _ in range(2):
+        assert main(["review-import", "--review-file", str(path), *args]) == 0
+    assert db.execute("SELECT count(*) FROM dwelling_events").fetchone()[0] == 1
+    assert tuple(db.execute("SELECT status,unit_id,temp_id FROM dwelling_events").fetchone()) == (
+        "MANUAL_UNVERIFIED",
+        "0001",
+        None,
+    )
+    report = next(tmp_path.glob("*/Residential_Extraction_PARTIALLY_REVIEWED.xlsx"))
+    with closing(load_workbook(report, read_only=True)) as book:
+        values = list(book["Residential_Details"].values)
+        assert "MANUAL_UNVERIFIED" in values[1] and "0001" in values[1]
+
+
+def test_review_stale_formula_and_final(plan):  # noqa: F811
+    db, folder = plan
+    cfg = spatial.load_rules(ROOT / "config/spatial_rules.json")
+    one = package(db, folder)
+    stale = package(db, folder)
+    with closing(load_workbook(one)) as b:
+        sh = b["Manual_Review"]
+        edit(sh, 2, {"人工决定": "UNSURE", "复核人员": "reviewer", "复核理由": "=1+1"})
+        b.save(one)
+    with pytest.raises(ValueError, match="公式"):
+        review.import_workbook(db, one, cfg)
+    assert db.execute("SELECT count(*) FROM review_imports").fetchone()[0] == 0
+    for path in (one, stale):
+        with closing(load_workbook(path)) as b:
+            sh = b["Manual_Review"]
+            for i in range(2, sh.max_row + 1):
+                edit(sh, i, {"人工决定": "EXCLUDE", "复核人员": "reviewer", "复核理由": "reviewed"})
+            edit(
+                b["Page_Review"],
+                2,
+                {"人工决定": "EXCLUDE", "复核人员": "reviewer", "复核理由": "非目标页"},
+            )
+            b.save(path)
+    _, batch, rules = review.import_workbook(db, one, cfg)
+    with pytest.raises(ValueError, match="版本过期"):
+        review.import_workbook(db, stale, cfg)
+    assert review.export(db, batch, folder, rules).name == "Residential_Extraction_FINAL.xlsx"
+
+
+def test_count_conflict_rolls_back(plan):  # noqa: F811
+    db, folder = plan
+    path = package(db, folder)
+    with closing(load_workbook(path)) as book:
+        edit(
+            book["Page_Review"],
+            2,
+            {
+                "人工决定": "CONFIRM",
+                "确认楼栋": "A",
+                "确认楼层": "9",
+                "确认住宅数量": 2,
+                "复核人员": "reviewer",
+                "复核理由": "sample",
+            },
+        )
+        book.save(path)
+    with pytest.raises(ValueError, match="确认数量"):
+        review.import_workbook(db, path, spatial.load_rules(ROOT / "config/spatial_rules.json"))
+    assert db.execute("SELECT count(*) FROM review_events").fetchone()[0] == 0
+    assert db.execute("SELECT count(*) FROM review_imports").fetchone()[0] == 0

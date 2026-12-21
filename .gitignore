@@ -23,3 +23,13 @@ dist/
 build/
 coverage/
 .cache/
+
+# Local project data and reports
+.pytest_cache/
+*.pdf
+*.PDF
+/input_pdfs/*
+/output/*/*
+/database/*
+/logs/*
+!.gitkeep

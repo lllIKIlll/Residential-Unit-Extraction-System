@@ -1,5 +1,178 @@
 # Residential Unit Extraction System
 
-This repository is being initialized for the Residential Unit Extraction System.
+V1.0 开发版 · Phase 0–6。程序在本机处理原生 PDF，导出标注、几何边界、配对候选和来源证据。登记与 TEMP 生成以人工确认的空间和标注为依据。复核决定通过 JSON 导入，Excel 提供查阅。
 
-Setup, usage, and architecture documentation will be added as the project takes shape.
+## Windows 快速开始
+
+安装 64 位 Python 3.11 或 3.12，解压后在含 main.py 的目录打开 PowerShell。以下以 Python 3.12 为例，如使用 3.11 请把第一行的 -3.12 改成 -3.11。直接调用虚拟环境解释器，无需更改 PowerShell 执行策略。
+
+```powershell
+py -3.12 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe -m pip check
+.\.venv\Scripts\python.exe -m pytest -q
+```
+
+将开发商的原始 PDF 放入 **input_pdfs/** 或其子目录。支持中文路径、空格和大小写不同的 PDF 扩展名。建议先抽取少量有代表性的正常页、异常页和多楼层文件，人工核对文字、标题和页码后再处理整批。完整运行当前阶段选 analyze。只看候选选 candidates，仅做原始提取选 extract，仅看页面检查选 inspect。每个命令独立执行，无需依次运行。
+
+```powershell
+.\.venv\Scripts\python.exe main.py analyze --input .\input_pdfs --output .\output --debug
+.\.venv\Scripts\python.exe main.py extract --input .\input_pdfs --output .\output --debug
+```
+
+### 一个项目有多份图纸时
+
+建议为每个项目建一个文件夹，把该项目所有分层 PDF 和图册放在一起。一次命令处理一个项目，可选 --project 为整个批次指定项目标识。例如：
+
+```powershell
+.\.venv\Scripts\python.exe main.py analyze --input ".\input_pdfs\项目甲" --project "项目甲" --output ".\output\项目甲"
+.\.venv\Scripts\python.exe main.py analyze --input ".\input_pdfs\项目乙" --project "项目乙" --output ".\output\项目乙"
+```
+
+项目标识在 SQLite 的 batch_projects 中按批次关联，在 Excel、JSON 与字符调试记录中显示。旧库可继续使用，旧批次不补填项目。楼层仍按页确定，楼栋单独判断。程序不会根据图号前缀、父目录或其他文件推测项目、补楼层或分配楼栋。同一项目可包含多份同层图，批内只合并 SHA-256 完全相同的文件，跨图纸版本与区域重叠尚未去重。相同项目标识的多次复跑保留不同批次，导出仅包含当前批次。
+
+本地 PDF 无 32 MiB 文件大小限制，无需把单份大 PDF 拆页。聊天附件传入运行环境的限制不影响本地程序。读取期间请勿编辑原件。程序流式计算哈希，由 PyMuPDF 从路径打开并按页提取，完成后再次流式核对哈希。文件发生变动时回滚该文件的页面和文字记录并报错。
+
+单文件复跑时将 --input 改为实际文件路径，例如 `--input "D:\图纸\项目 A\第九层.pdf"`。可指定 `--db`、`--logs` 和 `--config`。默认目录相对于项目根，显式相对路径相对于命令所在目录。运行 `python main.py --help` 查看参数。未实现后续阶段的 run、import-review 和 finalize 命令。
+
+云环境或 Linux 在根目录执行以下命令。已安装依赖时可从测试开始。
+
+```bash
+python -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt
+.venv/bin/python -m pytest -q
+.venv/bin/python main.py analyze --input ./input_pdfs --output ./output --debug
+```
+
+## 如何检查结果
+
+每次运行创建独立的批次 ID。所有命令都写 SQLite、检查报告和日志。批内按 SHA-256 合并字节完全相同的文件，保留重复路径。不同版本即使同名也独立保存。跨批保留快照，统计时应限定 batch_id，避免重复计算。输入 PDF 只读。报表和数据库可能含敏感内容，请本地妥善保管。
+
+|位置|用途|
+|---|---|
+|output/excel/Inspection_批次ID.xlsx|inspect 的 File_Report 和 Page_Report，按文件查看重复路径和错误，按页核对标题、楼栋、楼层冲突、指标和坐标系|
+|output/excel/Raw_Text_批次ID.xlsx|extract 的上述两表加 Raw_Text，每行一个原生 span。表格对外部文字使用字符串格式，长文本截短有提示，控制字符转义。超过 Excel 行数上限自动续表|
+|output/reports/Inspection_批次ID.json|每批文件和页面检查报告，含可用性证据、文件名和标题信息。楼层复核原因与文本层状态独立|
+|database/inspection.sqlite3|processing_batches、batch_projects、pdf_files、file_aliases、pdf_pages、pdf_text_objects、processing_logs。保存原文、规范化副本、字符、字体、页内分组、方向、矩阵、配置快照和日志|
+|logs/批次ID.jsonl|逐页和逐文件事件，UTF-8，每行一个 JSON 对象|
+|output/debug/Characters_批次ID.jsonl|仅指定 --debug 时输出。按文字对象查看文件哈希、页码、字符来源、原点、边界和方向|
+
+先在 File_Report 检查失败与重复文件，再在 Page_Report 筛查红色、黄色状态和楼层复核原因。用页面 ID 在 Raw_Text 中定位文字，必要时以文字 ID 查询 pdf_text_objects.character_sources。不要在 Excel 内修正后当成数据库结果。
+
+- PDF 页码从 1 开始，块、行、span、字符序号从 0 开始。字符来源唯一键为页面 ID 和字符 id（块、行、span、字符的组合）。原文来自 PyMuPDF rawdict，规范化采用 NFKC 和空白折叠，不拼接跨行标注。
+- 页面宽高、文字和字符坐标为未旋转的 MuPDF 页坐标，单位 pt，左上为原点，向右、向下为正。方向为行基线向量。显示位置用 `fitz.Point(x, y) * fitz.Matrix(*rotation_matrix)` 求得。另存阅读器提供的 PDF 到页面变换矩阵。原始文件与页面旋转属性不会改动。
+- 楼层只从可见标题或有明确语义的文件名初判。例有 LEVEL 09 FLOOR PLAN、9/F、NINTH FLOOR PLAN、GROUND FLOOR PLAN、BASEMENT 1、9楼平面图。普通数字去前导零，地面层记 G，地下 1 层记 B1。文件名冲突保留标题、两方证据与复核原因。典型层、范围图和多楼层标题不展开。无法判断时留空。同一原生块的 PLAN 标题下一行若仅注明 BASEMENT，则记录为待复核，不推断 B1。多字母楼栋词保留为待核对信息。尚不支持图纸区域划分、通用跨行标题组合或全部语言格式。
+
+## 文本层状态与配置
+
+|状态|含义|
+|---|---|
+|VECTOR_TEXT_USABLE|可见正文和矢量路径达到初筛条件，仍需人工核对实际标注完整性|
+|TEXT_LAYER_UNAVAILABLE|无可见原生文字或只检出标题、图签。无法区分扫描、转轮廓等成因时不推断|
+|TEXT_LAYER_CORRUPTED|异常编码或替换字符比例达到阈值，文本层不可用|
+|NEEDS_REVIEW|正文稀少、只有数字、图片占比高、不可见文字、字体异常、路径过密或过少、文件经修复等情况|
+|PARTIALLY_USABLE|文件有可用页且有其他状态的页，逐页查看报告|
+|PROCESSING_ERROR|文件或页面处理异常，见错误信息及日志|
+
+在 config/settings.json 调整初筛参数。min_body_lines 和 min_vector_paths 为最低正文行数和路径数，max_image_coverage 是页内图片外接矩形并集面积比例上限，max_bad_char_fraction 为整体或正文的异常字符比例上限，max_paths_per_body_line 检查路径过密。header_terms、typical_terms 供图签和典型层检查。title_confidence、filename_confidence 仅为初始证据分，未经校准，不能解释为概率。所有文字对象均保存，标题筛查只用于评估可用性。
+
+## 故障排查与验证边界
+
+- 退出码 0 表示流程执行完成，可能仍有不可用或待复核页。1 表示存在处理异常，其他文件照常处理并生成报告。2 表示输入为空、配置错误或数据库、导出等批次错误。PowerShell 用 `$LASTEXITCODE` 查看。
+- 找不到依赖时确认使用 .venv 内的解释器，重新运行安装命令。请勿单独安装名为 fitz 的包。若路径不可写，选择有写权限的输出、日志与数据库位置。若 SQLite 锁定，先关闭占用连接再重试。
+- 不支持输入密码。遇到加密、损坏、文字转轮廓或无可用文字的页面，应请求提供可读取且带原生文字的矢量原稿。不要凭空补全。
+- 只检查原生对象，不渲染判断可见性。有效 Unicode 错映射、遮挡、特殊图签、部分轮廓化或极复杂裁剪仍可能误判。文字按页处理，Excel 流式写入。矢量路径极多的单页或大图像仍可能占用较多内存。大型图纸需留足内存、数据库及临时文件空间。
+- 自动化测试为合成样本。另已在 Linux 上验证 4 份真实 PDF（25 页）及一份由它们组成的 32.96 MiB 测试副本。Windows 实机、更大规模的复杂文件与最终验收指标尚未验证。详见 PROGRESS.md 和 SPECIFICATION.md。
+
+## Phase 3 干扰与尺寸分析
+
+```powershell
+.\.venv\Scripts\python.exe main.py analyze --input ".\input_pdfs\项目甲" --project "项目甲" --output ".\output\项目甲" --debug
+```
+
+打开 output/excel/Analysis_批次ID.xlsx。按以下顺序复核。
+
+1. File_Report 和 Page_Report 检查错误、楼层范围、页码与文本层。页面质量和候选状态独立。
+2. Candidate_Review 包含全部待核行，均为 LOW。先按复核分组筛选显式前缀、前缀邻接和描述邻接，再检查语义冲突、尺寸链和其他待核。带数字和无数字标注都可能有意义。BED、面积和相邻 TYPE 只说明上下文。
+3. Exclusion_Log 记录按明确语义、图例字段或尺寸链排除的文字。排除是规则判断，可能有误，仍需抽查。同文其他位置独立判定。Context 保存其余上下文，Raw_Text 保留所有原始对象。
+4. Dimension_Risk 展示风险或附近有候选线段的标注，包含角度、端点、共线、平行、粗线距离、字距样式和可用时的反算结果。这张表与待核和排除表有重叠。Scale_Check 说明每页比例、单位、冲突及未启用原因。
+5. 用同批次候选 ID 回查 output/json/Candidates_批次ID.jsonl。用来源文字 ID 在 Raw_Text 查看未旋转页坐标和字体。--debug 额外导出字符级 JSONL。SQLite 的 processing_batches.settings 保存参数快照，pdf_pages.scale_source 保存校准证据。批次 ID、项目分组和页码应同时保留，不要跨数据库直接合并候选 ID。
+
+**尺寸保护条件**：只读取原生矢量直线和矩形边。数字邻近粗线、未确认页面、显式住宅语义、邻接标注或多个几何解释均会限制排除。几何自动排除需要双端延长线与斜标、相接的尺寸链、单一比例、明确的页内单位和至少两段独立校准。反算使用线长 pt × 25.4 / 72 × 比例分母 / 每单位毫米数。比例一致性是必要条件之一。多比例、坡度比值混入、缺失单位或强几何段反算冲突时禁用此类排除。单独附明确长度单位的完整文字可以按语义排除。样式相似、斜线、近圆曲线和门窗字母前缀仅给出风险提示。
+
+**配置**：--rules 指向完整识别规则 JSON，默认 config/recognition_rules.json。unit_prefixes / type_prefixes 扩充显式前缀。join_* / baseline_em 控制拆分标注。legend_* 控制图例邻域和多字段对齐，line_* / endpoint_em / tick_* / extension_min_em 控制尺寸线几何。wall_min_* 仅用于粗长线风险提示。scale_error_fraction 默认 0.04，calibration_min_matches 默认 2。规则针对标注文字和矢量证据，无法判定完整墙体、跨墙关系或真实住宅数量。请用有人工标注的样本验证参数变更。
+
+## Phase 2 候选识别
+
+```powershell
+.\.venv\Scripts\python.exe main.py candidates --input ".\input_pdfs\项目甲" --project "项目甲" --debug
+```
+
+candidates 包含原始提取。新增 Candidate_Review（低置信待核）和 Context（上下文）表、output/json/Candidates_批次ID.jsonl，以及 SQLite 的 text_candidates、candidate_sources。待核值是规范化假设。原始片段用竖线分隔，完整字符 ID、来源文字 ID、起止下标（含起点、不含终点）和每段原文见 JSONL。切分和重组不会改写原始文字。一个标注可以有多种可能类别。邻接证据中的 ID 指同页原生文字，不能当作配对。未校准数值置信度留空。
+
+--rules 默认读取 config/recognition_rules.json。距离按字号倍数 em、页面点 pt 和角度 deg 配置。方向、基线、间距和唯一邻接共同约束多对象前缀重组。仅对初筛可用和待复核页的可见原生文字生成假设，后者保留页面风险。损坏、不可用及错误页可查原始报告。当前表格不能导入人工修改。
+
+## Phase 4–5 空间、配对与编号
+
+在安装新版 requirements.txt 后运行以下命令。geometry 生成空间候选和文字归属。match 同时生成 Pair_Review，包含空间归属、墙线阻隔、同块或语义邻接，以及竞争关系。
+
+```powershell
+.\.venv\Scripts\python.exe main.py match --input ".\input_pdfs\项目甲" --project "项目甲" --db ".\database\inspection.sqlite3" --output ".\output\项目甲"
+```
+
+在 Match_批次ID.xlsx 查看 Geometry_Pages、Space_Candidates、Spatial_Labels、Pair_Review。Geometry_批次ID.jsonl 保存矢量墙候选端点、路径序号、开口线、区域和关系。坐标为未旋转页面点。每页的区域 ID 由规范化多边形决定。核对编号时同时保留批次 ID、页面 ID 及候选 ID。
+
+墙候选依据线宽、线长、尺寸链证据和配置网格去重，再构建平面拓扑。曲线交叉框提供疑似门扇证据。带曲线的缺口可以产生半闭合候选。无曲线的开口保持待定。区域含完整文字框时记录归属。疑似墙线穿越或明确分区不同的配对标为 BLOCKED。同一闭合空间和语义支持下可保留 PROVISIONAL，竞争组合留待复核。命令支持大图纸，但上限保护和线宽规则可能遗漏墙线。封闭单元可能为房间、走廊、墙体本身或非住宅区域。玻璃窗、虚线及 CAD 图层语义仍需人工核对。相同楼层的不同图纸会提示潜在重复。
+
+### 确认实际住宅
+
+从同一个 match 批次挑选 PDF 页面、区域及标注，核对真实空间边界、用途、楼栋、楼层及其他图纸的重叠。一个住宅可由多个区域共同组成。JSON 示例中的 ID 为占位值，请替换为报告实值。space_key 是同一项目、楼栋和楼层内持续使用的人工空间键。新住宅 revision 为 0，后续提交使用登记表上的当前版本。
+
+```json
+{
+  "decision_id": "review-2026-01",
+  "reviewer": "复核人员姓名",
+  "decisions": [
+    {
+      "action": "confirm",
+      "space_key": "east-flat",
+      "revision": 0,
+      "building": "A",
+      "floor": "9",
+      "page_id": 7,
+      "regions": ["报告中的区域 UUID"],
+      "occupancy_verified": true,
+      "overlap_checked": true,
+      "type_candidate": 101,
+      "number_absent": true,
+      "dismissed_number_candidates": {},
+      "note": "检查原图、入口和重复图后确认布局及标注"
+    }
+  ]
+}
+```
+
+```powershell
+.\.venv\Scripts\python.exe main.py resolve --batch "match 批次 ID" --decisions ".\decisions.json" --db ".\database\inspection.sqlite3" --output ".\output\项目甲"
+```
+
+若存在真实号，用 number_candidate 指向原文候选并省略 number_absent。只有真实号时，填写 type_absent 为 true 并省略 type_candidate。相同区域存在合理号候选时，需明确给出各候选 ID 到排除原因的映射。其他归属待定的空间可留待下次确认。来源批次须执行成功且带项目标识。典型层图要使用有具体楼层证据的原始图纸。
+
+Dwellings_*.xlsx 包含登记表、按房型确认统计和历史。默认普通楼层格式为 TEMP + 楼层 + 两位流水。同楼栋同层跨房型共用流水，已发编号保留历史。特殊楼层在 config/spatial_rules.json 的 special_floor_codes 指定，超过两位的楼层在 sequence_width_by_floor 配置。跨楼栋出现同名编号时会阻止提交，可显式启用 namespace_building 并复核展示格式。重跑同一决定会复用记录。发现真实号后，以同一空间键提交新版本保留历史。拆分或合并时在一份文档内先 retire 旧空间再 confirm 新空间，旧版本和旧 TEMP 均可查阅。跨图纸版本的空间同一性取决于复核人员归并，同页重叠和同楼栋同楼层重复住宅号由程序校验。
+
+## Phase 6 Excel 复核
+
+使用带项目标识的成功 match 批次和生成该批次的同一 SQLite 文件。批次 ID 可从 Match_*.xlsx 文件名获取。
+
+```powershell
+.\.venv\Scripts\python.exe main.py review-export --batch "match 批次 ID" --db ".\database\inspection.sqlite3" --output ".\output\review"
+.\.venv\Scripts\python.exe main.py review-import --review-file ".\已填复核.xlsx" --db ".\database\inspection.sqlite3" --output ".\output\review"
+```
+
+Evidence_Scores 给出住宅号、房型、配对、楼层和空间计数五项分数与等级，附加减分和限制。可用 --confidence-rules 指定规则文件，默认 config/confidence_rules.json，HIGH ≥ 85，MEDIUM ≥ 65。分数是规则证据分。多项证据可以帮助排序。硬限制把相关得分限制在 LOW 档。当前阈值未经独立标注校准。复核分组中的优先核对、冲突核对是复核顺序。等级与人工决定独立。
+
+- Manual_Review、Exclusion_Log 的绿色列可填写确认、修改、排除或暂不确定。CONFIRM 保留原值，MODIFY 记录人工值，EXCLUDE 保留排除理由，UNSURE 继续待核。确认和修改均选择 UNIT_ID 或 UNIT_TYPE。
+- Page_Review 填写 CONFIRM 或 MODIFY，注明楼栋、楼层和已确认的住宅数量。数量须与该批次的住宅登记一致。非目标页使用 EXCLUDE，无法核实的页面使用 UNSURE。楼栋或楼层与机器标题矛盾时用 MODIFY 并说明依据。
+- Dwelling_Decisions 使用 CONFIRM、RETIRE 或 UNSURE。版本、区域 ID 和候选 ID 的含义与 Phase 5 相同。多个区域 ID 用英文逗号隔开。用途、重叠检查及缺失字段使用 YES/NO。保留号候选 ID 可追到 PDF。若填写无原文链接的人工住宅号，状态为 MANUAL_UNVERIFIED。合并和拆分应先写 RETIRE 行再写 CONFIRM 行。
+- 行序可调整，保留复核包 ID、机器行 ID 和表头。复核人员与理由必填。任一行无效时整次回滚。相同文件可重试。继续复核使用每次导入后导出的新工作簿。项目有更新时旧包会被拒绝。
+- INITIAL 为初始工作簿。PARTIALLY_REVIEWED 表示还有未决候选、空间或页面。候选和页面完成复核、计数吻合并且无未决空间时生成 FINAL。机读值、人工结果、来源及历史在 SQLite 和记载表中分别保留。未确认数量显示为未确定。

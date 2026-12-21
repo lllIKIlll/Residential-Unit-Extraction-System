@@ -1,0 +1,12 @@
+[project]
+name = "residential-unit-extraction-system"
+version = "1.0.0.dev1"
+requires-python = ">=3.11"
+dependencies = ["PyMuPDF==1.26.6", "openpyxl==3.1.5", "shapely==2.1.2"]
+
+[project.optional-dependencies]
+test = ["pytest==8.4.2"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"

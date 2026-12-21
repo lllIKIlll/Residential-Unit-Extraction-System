@@ -1,0 +1,37 @@
+{
+  "min_body_lines": 2,
+  "min_vector_paths": 1,
+  "max_image_coverage": 0.6,
+  "max_bad_char_fraction": 0.1,
+  "max_paths_per_body_line": 500,
+  "title_confidence": 90,
+  "filename_confidence": 55,
+  "header_terms": [
+    "PROJECT NAME",
+    "PROJECT NO",
+    "SHEET NO",
+    "DRAWING NO",
+    "DRAWING TITLE",
+    "DESIGNED BY",
+    "DRAWN BY",
+    "CHECKED BY",
+    "APPROVED BY",
+    "ARCHITECT",
+    "CLIENT",
+    "REVISION",
+    "图纸名称",
+    "项目名称",
+    "工程名称",
+    "设计单位",
+    "审核",
+    "制图",
+    "图签"
+  ],
+  "typical_terms": [
+    "TYPICAL",
+    "REPEATED",
+    "标准层",
+    "典型层",
+    "重复层"
+  ]
+}

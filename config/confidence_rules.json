@@ -1,0 +1,12 @@
+{
+  "high": 85,
+  "medium": 65,
+  "weights": {
+    "explicit": 35, "adjacency": 20, "inside": 20, "closed": 15, "repetition": 10,
+    "format": 10, "descriptor": 15, "dimension": -40, "door_window": -35,
+    "axis": -30, "legend": -35,
+    "pair_same_region": 35, "pair_neighbor": 30, "pair_same_block": 15, "pair_provisional": 20,
+    "floor_title": 90, "floor_filename": 55, "space_closed": 35, "space_partial": 20,
+    "space_label": 25
+  }
+}

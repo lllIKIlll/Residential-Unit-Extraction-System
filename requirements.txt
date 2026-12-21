@@ -1,0 +1,4 @@
+PyMuPDF==1.26.6
+openpyxl==3.1.5
+pytest==8.4.2
+shapely==2.1.2

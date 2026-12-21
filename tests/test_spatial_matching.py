@@ -1,0 +1,212 @@
+import json
+from contextlib import closing
+
+import pymupdf as fitz
+import pytest
+from openpyxl import load_workbook
+
+from main import ROOT, main
+from src import dwellings, spatial
+from src.database_manager import connect
+
+
+def make_plan(path):
+    with fitz.open() as doc:
+        page = doc.new_page()
+        for x in (40, 180, 320):
+            page.draw_line((x, 100), (x, 230), width=1)
+        for y in (100, 230):
+            page.draw_line((40, y), (320, y), width=1)
+        for point, label in [
+            ((110, 55), "LEVEL 9 FLOOR PLAN"),
+            ((125, 146), "UNIT 901"),
+            ((125, 161), "TYPE A1"),
+            ((184, 160), "TYPE B1"),
+        ]:
+            page.insert_text(point, label, fontsize=10)
+        doc.save(path)
+
+
+@pytest.fixture
+def plan(tmp_path):
+    pdf = tmp_path / "plan.pdf"
+    make_plan(pdf)
+    dbfile = tmp_path / "db.sqlite"
+    result = main(
+        [
+            "match",
+            "--input",
+            str(pdf),
+            "--project",
+            "site",
+            "--db",
+            str(dbfile),
+            "--output",
+            str(tmp_path),
+            "--logs",
+            str(tmp_path / "logs"),
+        ]
+    )
+    assert result == 0
+    with closing(connect(dbfile)) as db:
+        yield db, tmp_path
+
+
+def test_geometry_and_pair_evidence(plan):
+    db, directory = plan
+    assert (
+        db.execute(
+            "SELECT count(*) FROM spatial_regions WHERE boundary_status='CLOSED'"
+        ).fetchone()[0]
+        == 2
+    )
+    assert {r[0] for r in db.execute("SELECT decision FROM spatial_pairs")} == {
+        "PROVISIONAL",
+        "BLOCKED",
+    }
+    assert db.execute("SELECT count(*) FROM dwelling_registry").fetchone()[0] == 0
+    with load_book(directory) as book:
+        assert "Space_Candidates" in book.sheetnames
+        assert "Pair_Review" in book.sheetnames
+
+
+def load_book(directory):
+    return closing(load_workbook(next((directory / "excel").glob("Match_*.xlsx")), read_only=True))
+
+
+def manifest(db, folder, key, item):
+    path = folder / "decisions.json"
+    path.write_text(
+        json.dumps({"decision_id": key, "reviewer": "tester", "decisions": item}), encoding="utf-8"
+    )
+    batch = db.execute("SELECT batch_id FROM processing_batches").fetchone()[0]
+    return batch, path
+
+
+def choices(db):
+    return {
+        r["candidate_value"]: dict(r)
+        for r in db.execute("""
+        SELECT candidate_value,page_id,candidate_id,region_key FROM text_candidates
+        JOIN spatial_labels USING(candidate_id,page_id) WHERE region_key IS NOT NULL""")
+    }
+
+
+def confirm_item(ref, key):
+    return dict(
+        building="A",
+        floor="9",
+        space_key=key,
+        revision=0,
+        action="confirm",
+        note="verified prototype",
+        page_id=ref["page_id"],
+        regions=[ref["region_key"]],
+        occupancy_verified=True,
+        overlap_checked=True,
+        type_candidate=ref["candidate_id"],
+    )
+
+
+def test_temp_stability_overlap_and_real_number_history(plan):
+    db, folder = plan
+    cfg = spatial.load_rules(ROOT / "config/spatial_rules.json")
+    refs = choices(db)
+    first = dict(
+        confirm_item(refs["A1"], "left"),
+        number_absent=True,
+        dismissed_number_candidates={str(refs["901"]["candidate_id"]): "synthetic false positive"},
+    )
+    second = dict(confirm_item(refs["B1"], "right"), number_absent=True)
+    batch, path = manifest(db, folder, "initial", [first, second])
+    assert dwellings.apply(db, batch, path, cfg) == "site"
+    assert dwellings.apply(db, batch, path, cfg) == "site"
+    assert [r[0] for r in db.execute("select temp_id from dwelling_events order by rowid")] == [
+        "TEMP901",
+        "TEMP902",
+    ]
+    _, path = manifest(db, folder, "overlap", [dict(second, space_key="overlap")])
+    with pytest.raises(ValueError, match="重叠"):
+        dwellings.apply(db, batch, path, cfg)
+    assert db.execute("SELECT count(*) FROM dwelling_registry").fetchone()[0] == 2
+    revised = dict(
+        first, revision=1, number_absent=False, number_candidate=refs["901"]["candidate_id"]
+    )
+    _, path = manifest(db, folder, "real", [revised])
+    dwellings.apply(db, batch, path, cfg)
+    assert [
+        tuple(r)
+        for r in db.execute("select status,unit_id,temp_id from dwelling_events order by rowid")
+    ][-1] == ("MATCHED", "901", None)
+    assert db.execute("SELECT count(*) FROM dwelling_temporaries").fetchone()[0] == 2
+    _, path = manifest(db, folder, "stale", [revised])
+    with pytest.raises(ValueError, match="版本"):
+        dwellings.apply(db, batch, path, cfg)
+    exported = dwellings.export(db, "site", folder)
+    with closing(load_workbook(exported, read_only=True)) as book:
+        history = list(book["History"].values)
+        assert len(history) == 4
+        assert any("TEMP901" in row for row in history)
+
+
+def test_type_only_requires_confirmed_absence(plan):
+    db, folder = plan
+    item = confirm_item(choices(db)["B1"], "pending")
+    batch, path = manifest(db, folder, "no-guess", [item])
+    with pytest.raises(ValueError, match="住宅号未解决"):
+        dwellings.apply(db, batch, path, spatial.load_rules(ROOT / "config/spatial_rules.json"))
+    assert db.execute("SELECT count(*) FROM dwelling_temporaries").fetchone()[0] == 0
+
+
+def test_merge_and_split_keep_retired_temps(plan):
+    db, folder = plan
+    refs = choices(db)
+    cfg = spatial.load_rules(ROOT / "config/spatial_rules.json")
+    first = dict(confirm_item(refs["B1"], "right"), number_absent=True)
+    batch, path = manifest(db, folder, "initial", [first])
+    dwellings.apply(db, batch, path, cfg)
+    retire = dict(first, action="retire", revision=1)
+    merged = dict(
+        confirm_item(refs["A1"], "merged"),
+        number_candidate=refs["901"]["candidate_id"],
+        regions=[refs["A1"]["region_key"], refs["B1"]["region_key"]],
+    )
+    _, path = manifest(db, folder, "merge", [retire, merged])
+    dwellings.apply(db, batch, path, cfg)
+    left = dict(merged, space_key="left", regions=[refs["A1"]["region_key"]])
+    _, path = manifest(
+        db,
+        folder,
+        "split",
+        [dict(merged, action="retire", revision=1), left, dict(first, revision=2)],
+    )
+    dwellings.apply(db, batch, path, cfg)
+    active = [
+        (r["status"], r["unit_id"], r["temp_id"])
+        for r in db.execute(dwellings.LATEST, ("site",))
+        if r["status"] != "RETIRED"
+    ]
+    assert sorted(active) == [("MATCHED", "901", None), ("TEMP", None, "TEMP901")]
+
+
+def test_special_floor_and_building_collision(plan):
+    db, folder = plan
+    cfg = spatial.load_rules(ROOT / "config/spatial_rules.json")
+    with db:
+        db.executemany(
+            "INSERT INTO dwelling_registry VALUES (?,?,?,?,?)",
+            [
+                (f"id-{key}", "site", building, floor, key)
+                for key, building, floor in [("a", "A", "9"), ("b", "B", "9"), ("c", "A", "B1")]
+            ],
+        )
+        first = dwellings._number(db, "site", "A", "9", "id-a", cfg)
+        assert first == "TEMP901"
+        with pytest.raises(ValueError, match="冲突"):
+            dwellings._number(db, "site", "B", "9", "id-b", cfg)
+        with pytest.raises(ValueError, match="显示代码"):
+            dwellings._number(db, "site", "A", "B1", "id-c", cfg)
+    cfg["special_floor_codes"] = {"B1": "B1"}
+    cfg["namespace_building"] = True
+    with db:
+        assert dwellings._number(db, "site", "A", "B1", "id-c", cfg) == "TEMPA-B101"
