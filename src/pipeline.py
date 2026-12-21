@@ -244,6 +244,8 @@ class Batch:
                                         page_id,
                                     ),
                                 )
+                            if self.analyze:
+                                noise_filter.filter_review_queue(candidates, page.rect * page.derotation_matrix, self.rules)
                             candidate_ids = candidate_store.save(self.db, page_id, candidates)
                             if getattr(self, "geometry", None):
                                 spatial.save_page(

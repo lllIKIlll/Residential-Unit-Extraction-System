@@ -11,6 +11,16 @@ from .text_extractor import normalize
 N = r"[+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?"
 CODE = r"[\w.\-/]+"
 QUALIFIED = [
+    ("AREA", rf"(?:AREA|GFA|面积)\s*[:=]?\s*{N}\s*(?:M2|SQ\.?\s*M|FT2|平方米)", "面积字段、数值和单位"),
+    ("DIMENSION", rf"{N}\s*[X×]\s*{N}\s*(?:MM|CM|毫米|厘米)", "成对尺寸及长度单位"),
+    ("AXIS", r"(?:GRID(?: LINE)?|AXIS|轴线|轴号)\s*[:#-]?\s*([A-Z]?\d+[A-Z]?|[A-Z])|[A-Z0-9]+轴", "轴线字段与编号"),
+    ("DOOR_WINDOW", r"(?:DOOR|WINDOW|门号|窗号)\s*(?:NO\.?|编号|[:#])\s*[A-Z0-9.-]+", "门窗字段与编号"),
+    ("TITLE", r"(?:[A-Z][A-Z -]+ DETAIL(?:\s+\d+)?|(?:节点|楼梯|门窗|墙身)详图(?:\s*\d+)?)", "构件详图标题"),
+    ("STAIR", rf"(?:(?:FIRE|EXIT|ESCAPE)\s+)?STAIR(?:S|CASE)?(?:\s+{CODE})?|(?:消防|疏散)?楼梯(?:间)?\s*[-#]?\d*", "楼梯名称或编号"),
+    ("CORRIDOR", rf"(?:(?:COMMON|PUBLIC|INTERNAL)\s+)?(?:CORRIDOR|HALLWAY)(?:\s+{CODE})?|(?:公共)?走廊\s*[-#]?\d*", "走廊名称或编号"),
+    ("ELEVATION", rf"(?:RL|FFL|FSL|SSL|标高)\s*[.:=]?\s*{N}(?:\s*(?:M|AHD|M AHD))?", "标高字段及高程值"),
+    ("SCALE", r"(?:SCALE|比例尺?)\s*[:=]?\s*1\s*:\s*\d+(?:\s*@\s*A[0-5])?", "比例字段与图幅"),
+
     ("AREA", rf"{N}\s*(?:M2|M\^2|SQ\.?\s*M|SQM|平方米|SF|FT2)", "数值附明确面积单位"),
     ("DIMENSION", rf"{N}\s*(?:MM|CM|毫米|厘米)|{N}\s+(?:METRES?|METERS?|米)", "数值附明确长度单位"),
     ("DIMENSION", rf"(?:DIM(?:ENSION)?|尺寸)\s*[:=]?\s*{N}", "显式尺寸标注"),
@@ -83,6 +93,7 @@ def _semantic(c: Candidate) -> None:
         c.negative.append("原文含图例或示例词")
     for tag, pattern, reason in RULES:
         if pattern.fullmatch(text):
+            c.hints["qualified_noise"] = tag
             _exclude(c, tag, reason)
             return
     if re.fullmatch(r"1\s*:\s*\d+(?:\.\d+)?", text):
@@ -168,3 +179,27 @@ def apply(candidates: list[Candidate], cfg: dict) -> None:
             if other is not c and math.dist(c.center, other.center) <= radius:
                 c.categories.add(tag)
                 c.negative.append(f"邻接 {tag} 语义文字 {other.ids}，仅提示风险")
+
+
+def filter_review_queue(candidates, page_bounds, cfg):
+    """Apply project screening limits to assembled annotations in unrotated page coordinates."""
+    margin = cfg.get("page_edge_fraction", 0.04)
+    limit = cfg.get("max_label_chars", 24)
+    for c in candidates:
+        if c.status != "REVIEW":
+            continue
+        label = normalize(c.label)
+        x, y = c.center
+        reasons = []
+        if re.fullmatch(r"[A-Za-z0-9]", label):
+            reasons.append("独立单字母或单数字")
+        if len(label) > limit:
+            reasons.append(f"文字长度 {len(label)} 超过 {limit}")
+        if (min(x - page_bounds.x0, page_bounds.x1 - x) < page_bounds.width * margin
+                or min(y - page_bounds.y0, page_bounds.y1 - y) < page_bounds.height * margin):
+            reasons.append(f"文字中心位于页面外围 {margin:.1%}")
+        if reasons:
+            c.status = "EXCLUDED"
+            c.exclusion = "；".join(reasons)
+            c.negative.extend(reasons)
+            c.note = "按项目筛选规则排除，保留来源供复核"

@@ -380,6 +380,8 @@ def export(db, batch: str, output: Path, rules: dict, *, package: str | None = N
             priority = "规则排除"
         elif focus in ("显式前缀", "前缀邻接", "描述邻接"):
             priority = "优先核对"
+        elif focus.startswith("疑似干扰·"):
+            priority = "疑似干扰"
         elif focus in ("尺寸链待核", "语义冲突"):
             priority = "冲突核对"
         else:
@@ -408,7 +410,7 @@ def export(db, batch: str, output: Path, rules: dict, *, package: str | None = N
 
     for name, decision in (("Manual_Review", "REVIEW"), ("Exclusion_Log", "EXCLUDED")):
         rows = [candidate_row(r) for r in sources.values() if r["decision_status"] == decision]
-        order = {"优先核对": 0, "冲突核对": 1, "其他待核": 2, "规则排除": 3}
+        order = {"优先核对": 0, "冲突核对": 1, "其他待核": 2, "疑似干扰": 3, "规则排除": 4}
         rows.sort(key=lambda r: (order[r[-1]], -max(r[12] or 0, r[14] or 0), r[0]))
         _editable(
             book,

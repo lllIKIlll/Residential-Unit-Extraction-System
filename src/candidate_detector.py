@@ -30,6 +30,9 @@ def rules_from(path: Path) -> dict:
     )
     if not isinstance(rules, dict):
         raise ValueError("识别规则须为 JSON 对象")
+    rules.setdefault("page_edge_fraction", 0.04)
+    rules.setdefault("max_label_chars", 24)
+    thresholds.update(("page_edge_fraction", "max_label_chars"))
     unexpected = rules.keys() ^ (thresholds | vocabulary)
     if unexpected:
         raise ValueError(f"识别配置字段不匹配 {sorted(unexpected)}")
@@ -45,7 +48,9 @@ def rules_from(path: Path) -> dict:
         if not valid:
             raise ValueError(f"识别配置值无效 {key}")
     if (
-        rules["scale_error_fraction"] >= 1
+        rules["page_edge_fraction"] >= 0.5
+        or type(rules["max_label_chars"]) is not int
+        or rules["scale_error_fraction"] >= 1
         or rules["midpoint_fraction"] > 0.5
         or rules["bubble_min_em"] > rules["bubble_max_em"]
         or max(rules["join_angle_deg"], rules["line_angle_deg"], rules["tick_min_angle_deg"]) >= 90

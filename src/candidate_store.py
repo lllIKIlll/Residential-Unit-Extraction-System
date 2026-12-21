@@ -115,12 +115,20 @@ def focus(r: dict) -> str:
         return "语义冲突"
     if r["candidate_type"] in ("UNIT_ID", "UNIT_TYPE"):
         return "显式前缀"
+    noise = {"DIMENSION": "尺寸", "AXIS": "轴号", "DOOR_WINDOW": "门窗", "TITLE": "详图标题",
+             "STAIR": "楼梯", "CORRIDOR": "走廊", "AREA": "面积", "ELEVATION": "标高", "SCALE": "比例尺"}
+    qualified = hints.get("qualified_noise")
+    if qualified in noise:
+        return "疑似干扰·" + noise[qualified]
     if hints.get("neighbors"):
         return "前缀邻接"
     if hints.get("residential_context"):
         return "描述邻接"
     if hints.get("dimension", {}).get("shared_ends"):
         return "尺寸链待核"
+    risks = [label for tag, label in noise.items() if tag in tags]
+    if risks:
+        return "疑似干扰·" + "/".join(risks)
     return "其他待核"
 
 

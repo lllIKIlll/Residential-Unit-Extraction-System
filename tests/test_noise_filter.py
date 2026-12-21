@@ -81,3 +81,31 @@ def test_stack_has_context_not_pair():
     (c,) = [x for x in cs if x.label == "8.04"]
     assert {e["kind"] for e in c.hints["residential_context"]} == {"AREA", "ROOM_DESCRIPTOR"}
     assert c.status == "REVIEW"
+
+
+@pytest.mark.parametrize(("kind", "label"), [
+    ("DIMENSION", "600 x 900 mm"), ("AXIS", "GRID LINE A"),
+    ("DOOR_WINDOW", "Window #W3"), ("TITLE", "BALCONY DETAIL 02"),
+    ("STAIR", "FIRE STAIR 1"), ("CORRIDOR", "COMMON CORRIDOR"),
+    ("AREA", "GFA 80 m²"), ("ELEVATION", "RL.132.55"), ("SCALE", "Scale 1:100 @ A3"),
+])
+def test_noise_filter_groups(kind, label):
+    from src.candidate_store import focus
+    for c in run([(50, 100, label)]):
+        assert c.status == "EXCLUDED" and c.hints["qualified_noise"] == kind
+    for c in run([(50, 100, label)], Status.REVIEW):
+        assert c.status != "EXCLUDED"
+        if c.status == "REVIEW":
+            assert focus(dict(candidate_categories=c.categories, decision_status=c.status,
+                              candidate_type=c.kind, details=c.hints)).startswith("疑似干扰·")
+
+
+@pytest.mark.parametrize(("label","x","excluded"), [
+    ("A",100,True), ("7",100,True), ("007",100,False), ("TYPE A",100,False),
+    ("0802",5,True), ("06. PREFINISHED METAL BALUSTRADE",100,True),
+    ("Copyright © Woods Bagot 2018",100,True)])
+def test_project_screen(label,x,excluded):
+    from src.noise_filter import filter_review_queue
+    cs = run([(x,100,label)])
+    filter_review_queue(cs,fitz.Rect(0,0,600,800),{})
+    assert all((c.status == "EXCLUDED") == excluded for c in cs)
