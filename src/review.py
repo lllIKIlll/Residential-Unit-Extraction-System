@@ -395,7 +395,7 @@ def export(db, batch: str, output: Path, rules: dict, *, package: str | None = N
             " | ".join(x["raw"] for x in json.loads(r["sources"])),
             r["source_bbox"],
             r["candidate_value"] if r["is_unit_candidate"] else None,
-            r["candidate_value"] if r["is_type_candidate"] else None,
+            candidate_store.type_label(r) if r["is_type_candidate"] else None,
             r["region_key"],
             r["positive_evidence"],
             r["negative_evidence"],
@@ -525,7 +525,23 @@ def export(db, batch: str, output: Path, rules: dict, *, package: str | None = N
     book.save(path)
     from .simple_excel import export as export_simple
 
-    export_simple(db, batch, path, reviewed=True)
+    page_backlog = []
+    for page_id, page in pages.items():
+        approved = events.get(("page", page_id), {}).get("action") in FINAL_ACTIONS
+        if not approved or pending[page_id]:
+            reason = "本页尚未完成复核" if not approved else "本页候选尚未全部处置"
+            page_backlog.append((
+                page["building_id"], page["floor_id"], None, None, None,
+                "页面待核", page["file_name"], page["page_number"], None,
+                f"页面 {page_id}", f"{reason}，未处置候选 {pending[page_id]} 条",
+            ))
+    for name, error in db.execute(
+        """SELECT file_name,error_message FROM pdf_files
+           WHERE batch_id=? AND processing_status!='DONE'""", (batch,)
+    ):
+        page_backlog.append((None, None, None, None, None, "文件待核", name, None, None,
+                             None, error or "文件处理未完成"))
+    export_simple(db, batch, path, reviewed=True, page_backlog=page_backlog)
     return path
 
 

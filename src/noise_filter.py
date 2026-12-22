@@ -181,25 +181,48 @@ def apply(candidates: list[Candidate], cfg: dict) -> None:
                 c.negative.append(f"邻接 {tag} 语义文字 {other.ids}，仅提示风险")
 
 
-def filter_review_queue(candidates, page_bounds, cfg):
-    """Apply project screening limits to assembled annotations in unrotated page coordinates."""
-    margin = cfg.get("page_edge_fraction", 0.04)
-    limit = cfg.get("max_label_chars", 24)
+ADDRESS = re.compile(r"^NO\.\s*\d|\b(?:STREET|PARADE|AVENUE|LANE)$|\bCAR\s*PARK\b", re.I)
+ROOM_TYPE_TEXT = re.compile(r"\b(?:PENTHH?OUSE|EN[ -]?SUITE)\b", re.I)
+ORDINARY_LABEL = re.compile(
+    r"(?:TOILETS?|MUSIC|KITCHEN|BATHROOM|LAUNDRY|BALCONY|STORE|STORAGE|LOBBY|"
+    r"ENTRY|OFFICE|GARDEN|TERRACE|PLANT|LIFTS?|VOID|ROOF|BEDROOM|LIVING|DINING|"
+    r"STUDY|GROUND|BASEMENT|DATE|COPYRIGHT|10\s+LONDON)", re.I
+)
+
+
+def filter_review_queue(candidates, page_bounds, cfg, image_coverage=0, *, page_rotation=0):
+    """Apply hard screening and record independent scoring evidence."""
+    margin = cfg.get("page_edge_fraction", 0.08)
+    limit = cfg.get("max_label_chars", 10)
     for c in candidates:
-        if c.status != "REVIEW":
+        if c.status != "REVIEW" and not (image_coverage > 0.4 and c.status == "CONTEXT"):
             continue
         label = normalize(c.label)
         x, y = c.center
+        dx, dy = c.obj.direction
+        direction = math.degrees(math.atan2(dy, dx)) + page_rotation
+        angle = abs((direction + 90) % 180 - 90)
+        address = bool(ADDRESS.search(label))
+        room_type = bool(ROOM_TYPE_TEXT.search(label))
         reasons = []
-        if re.fullmatch(r"[A-Za-z0-9]", label):
-            reasons.append("独立单字母或单数字")
-        if len(label) > limit:
-            reasons.append(f"文字长度 {len(label)} 超过 {limit}")
-        if (min(x - page_bounds.x0, page_bounds.x1 - x) < page_bounds.width * margin
-                or min(y - page_bounds.y0, page_bounds.y1 - y) < page_bounds.height * margin):
-            reasons.append(f"文字中心位于页面外围 {margin:.1%}")
+        if image_coverage > 0.4:
+            reasons.append(f"页面图片覆盖率 {image_coverage:.1%} 超过 40%")
+        if not 2 <= len(label) <= limit:
+            reasons.append(f"标注长度 {len(label)} 超出 2–{limit} 字符")
+        if angle > 15 + 1e-6:
+            reasons.append(f"文字与水平夹角 {angle:.1f}° 超过 15°")
+        if not c.explicit and ORDINARY_LABEL.fullmatch(label):
+            reasons.append("普通英文图纸标注")
         if reasons:
             c.status = "EXCLUDED"
             c.exclusion = "；".join(reasons)
             c.negative.extend(reasons)
             c.note = "按项目筛选规则排除，保留来源供复核"
+            continue
+        if room_type and not c.explicit:
+            c.categories.discard("UNIT_ID")
+            c.categories.add("UNIT_TYPE")
+        edge = (min(x - page_bounds.x0, page_bounds.x1 - x) < page_bounds.width * margin
+                or min(y - page_bounds.y0, page_bounds.y1 - y) < page_bounds.height * margin)
+        c.hints["candidate_screen"] = dict(address=address, room_type=room_type,
+                                           peripheral=edge, large_font=c.obj.size > 20)

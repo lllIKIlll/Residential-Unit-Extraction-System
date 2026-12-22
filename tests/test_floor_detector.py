@@ -129,3 +129,28 @@ def test_ambiguous_number_and_typical_note(settings):
     assert loc.floor == "4"
     loc = detect({}, Path("LEVEL 6 - 30.pdf"), settings)
     assert loc.evidence["coverage"] == "6-30"
+
+
+def test_typical_floor_and_revision_review():
+    from src.floor_review import sheets
+
+    def page(name, floor, building="A", members=None):
+        return dict(file_name=name, page_number=1, building_id=building, floor_id=floor,
+                    floor_confidence=90 if floor else None, file_hash=name, pair_suggestions=6,
+                    floor_evidence={"coverage": "6-8", "members": members} if members else {})
+    ranges, revisions = sheets([
+        page("typical.pdf", None, members=[6, 7, 8]),
+        page("11145-A-1010 (B) V1.pdf", "8"),
+        page("11145-A-1010 (D) V1.pdf", "8"),
+        page("11145-A-1010 (E) V1.pdf", "8", building="B"),
+        page("DIFFERENT-1010 (F) V1.pdf", "8"),
+    ])
+    assert [row[2] for row in ranges] == ["6", "7", "8"]
+    assert ranges[0][-1] == "待补本层逐户编号及房型来源"
+    assert "typical.pdf" not in ranges[-1][-2] and "(E)" not in ranges[-1][-2]
+    assert [(row[3], row[-2]) for row in revisions] == [
+        ("B", "较早修订，保留供比较"), ("D", "较新修订候选，待人工确认")
+    ]
+    _, tied = sheets([page("11145-A-1010 (D) V1.pdf", "8"),
+                      page("11145-A-1010 (D) V1.pdf", "8")])
+    assert all(row[-2] == "修订优先顺序待核" for row in tied)

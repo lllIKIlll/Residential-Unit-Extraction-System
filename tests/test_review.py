@@ -117,7 +117,10 @@ def test_review_stale_formula_and_final(plan):  # noqa: F811
     _, batch, rules = review.import_workbook(db, one, cfg)
     with pytest.raises(ValueError, match="版本过期"):
         review.import_workbook(db, stale, cfg)
-    assert review.export(db, batch, folder, rules).name == "Residential_Extraction_FINAL.xlsx"
+    final = review.export(db, batch, folder, rules)
+    assert final.name == "Residential_Extraction_FINAL.xlsx"
+    with closing(load_workbook(final.with_stem(final.stem + "_简易版"), read_only=True)) as book:
+        assert len(list(book["待补证据"].values)) == 1
 
 
 def test_count_conflict_rolls_back(plan):  # noqa: F811

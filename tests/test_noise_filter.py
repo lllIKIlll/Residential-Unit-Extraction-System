@@ -102,10 +102,65 @@ def test_noise_filter_groups(kind, label):
 
 @pytest.mark.parametrize(("label","x","excluded"), [
     ("A",100,True), ("7",100,True), ("007",100,False), ("TYPE A",100,False),
-    ("0802",5,True), ("06. PREFINISHED METAL BALUSTRADE",100,True),
+    ("0802",5,False), ("06. PREFINISHED METAL BALUSTRADE",100,True),
     ("Copyright © Woods Bagot 2018",100,True)])
 def test_project_screen(label,x,excluded):
     from src.noise_filter import filter_review_queue
     cs = run([(x,100,label)])
     filter_review_queue(cs,fitz.Rect(0,0,600,800),{})
     assert all((c.status == "EXCLUDED") == excluded for c in cs)
+
+
+def test_batch_candidate_screening(tmp_path):
+    import json
+    from main import main
+
+    path = tmp_path / "plan.pdf"
+    with fitz.open() as doc:
+        for n in range(4):
+            page = doc.new_page(width=600, height=800)
+            page.draw_rect((30, 30, 570, 770))
+            if n == 3:
+                image = fitz.Pixmap(fitz.csRGB, (0, 0, 20, 20), False)
+                image.clear_with(255)
+                page.insert_image(page.rect, pixmap=image)
+            labels = [(100, 100, f"UNIT 10{n}", 10, 0)]
+            if n < 3:
+                labels += [(100, 140, "SHEET NO", 10, 0), (100, 155, "TYPE B1", 10, 0)]
+            if n == 0:
+                labels += [
+                    (100, 180, "ENSUITE", 10, 0), (100, 220, "TOILET", 10, 0),
+                    (100, 260, "NO. 26", 10, 0), (10, 300, "108", 22, 0),
+                    (100, 340, "109", 10, 90),
+                ]
+            for x, y, label, size, angle in labels:
+                page.insert_text((x, y), label, fontsize=size, rotate=angle)
+        doc.save(path)
+    assert main(["analyze", "--input", str(path), "--db", str(tmp_path / "db"),
+                 "--logs", str(tmp_path / "logs"), "--output", str(tmp_path)]) == 0
+    rows = [json.loads(line) for line in next((tmp_path / "json").glob("*.jsonl")).open()]
+    labels = {r["normalized_label"]: r for r in rows}
+    for label in ["TOILET", "109", "UNIT 103"]:
+        assert labels[label]["decision_status"] == "EXCLUDED"
+    assert sum(r["normalized_label"] == "TYPE B1" and r["decision_status"] == "REVIEW" for r in rows) == 3
+    assert labels["SHEET NO"]["decision_status"] == "CONTEXT"
+    def weights(label, role):
+        return labels[label]["role_scores"][role]["evidence"]["weights"]
+    assert weights("ENSUITE", "UNIT_TYPE")["room_type"] > 0
+    assert weights("NO. 26", "UNIT_ID")["address"] < 0
+    assert weights("108", "UNIT_ID")["peripheral"] < 0
+    assert weights("108", "UNIT_ID")["large_font"] < 0
+
+
+def test_direction_uses_display_rotation():
+    from src.noise_filter import filter_review_queue
+
+    cfg = rules_from(Path(__file__).parents[1] / "config/recognition_rules.json")
+    with fitz.open() as doc:
+        page = doc.new_page()
+        page.insert_text((100, 150), "TYPE B1", rotate=90)
+        page.insert_text((100, 200), "TYPE B2")
+        page.set_rotation(90)
+        candidates = detect(list(enumerate(extract(page), 1)), Assessment(Status.USABLE, [], {}), cfg)
+        filter_review_queue(candidates, page.rect * page.derotation_matrix, cfg, page_rotation=90)
+    assert {c.label: c.status for c in candidates} == {"TYPE B1": "REVIEW", "TYPE B2": "EXCLUDED"}

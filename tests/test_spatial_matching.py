@@ -144,6 +144,14 @@ def test_temp_stability_overlap_and_real_number_history(plan):
         for r in db.execute("select status,unit_id,temp_id from dwelling_events order by rowid")
     ][-1] == ("MATCHED", "901", None)
     assert db.execute("SELECT count(*) FROM dwelling_temporaries").fetchone()[0] == 2
+    from src.simple_excel import export as export_simple
+
+    summary = export_simple(db, batch, folder / "Check.xlsx", reviewed=True)
+    with closing(load_workbook(summary, read_only=True)) as book:
+        (paired,) = book["已确认配对"].iter_rows(min_row=2, values_only=True)
+        assert paired[2:4] == ("901", "TYPE A1") and all(paired[6:9])
+        assert any(row[-1] == "缺原图住宅号" for row in book["待补证据"].values)
+
     _, path = manifest(db, folder, "stale", [revised])
     with pytest.raises(ValueError, match="版本"):
         dwellings.apply(db, batch, path, cfg)
@@ -215,3 +223,35 @@ def test_special_floor_and_building_collision(plan):
     cfg["namespace_building"] = True
     with db:
         assert dwellings._number(db, "site", "A", "B1", "id-c", cfg) == "TEMPA-B101"
+
+
+def test_label_group_distinguishes_underline_and_long_wall():
+    import sqlite3
+    from pathlib import Path
+
+    from shapely.geometry import LineString
+
+    from src.candidate_detector import detect, rules_from
+    from src.models import Assessment, Status
+    from src.text_extractor import extract
+    from src.unit_matcher import save_pairs
+
+    rules = rules_from(Path(__file__).parents[1] / "config/recognition_rules.json")
+    with fitz.open() as doc:
+        page = doc.new_page()
+        page.insert_text((100, 100), "6.01", fontsize=10)
+        page.insert_text((99, 112), "2 BED", fontsize=10)
+        labels = detect(list(enumerate(extract(page), 1)), Assessment(Status.USABLE, [], {}), rules)
+    number, family = labels
+    assert number.label == "6.01" and family.label == "2 BED"
+    y = (number.center[1] + family.center[1]) / 2
+    underline = LineString([(number.box[0], y), (number.box[2], y)])
+    wall = LineString([(60, y), (170, y)])
+    with closing(sqlite3.connect(":memory:")) as db:
+        db.execute("CREATE TABLE spatial_pairs(page_id,number_id,type_id,decision,evidence)")
+        for index, line in enumerate((underline, wall), 1):
+            save_pairs(db, index, [(1, number), (2, family)], {1: None, 2: None}, [], [line],
+                       {"link_distance_pt": 65})
+        assert db.execute("SELECT decision FROM spatial_pairs ORDER BY page_id").fetchall() == [
+            ("LABEL_GROUP",), ("BLOCKED",)
+        ]

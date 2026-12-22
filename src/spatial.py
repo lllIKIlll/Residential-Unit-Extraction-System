@@ -274,6 +274,6 @@ def flag_repeated_sheets(db, batch):
                 )
                 db.execute(
                     """UPDATE spatial_pairs SET decision='UNRESOLVED'
-                              WHERE page_id=? AND decision='PROVISIONAL'""",
+                              WHERE page_id=? AND decision IN ('PROVISIONAL','LABEL_GROUP')""",
                     (page["page_id"],),
                 )

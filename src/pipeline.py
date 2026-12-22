@@ -217,6 +217,9 @@ class Batch:
                 except Exception as exc:
                     error = f"{type(exc).__name__}: {exc}"
                     check = Assessment(Status.ERROR, [error], {})
+                if self.analyze and check.metrics.get("image_coverage", 0) > 0.4:
+                    check.metrics["candidate_text_excluded"] = True
+                    check.reasons.append("图片覆盖率超过 40%，排除本页住宅候选文字")
                 page_id = save_page(self.db, file_id, page, objects, location, check)
                 if self.rules and not error:
                     try:
@@ -228,8 +231,10 @@ class Batch:
                                 (page_id,),
                             )
                             items = list(zip((r[0] for r in ids), objects, strict=True))
-                            candidates = candidate_detector.detect(items, check, self.rules)
-                            if self.analyze and candidates:
+                            coverage = check.metrics.get("image_coverage", 0) if self.analyze else 0
+                            assessment = replace(check, status=Status.USABLE) if coverage > 0.4 else check
+                            candidates = candidate_detector.detect(items, assessment, self.rules)
+                            if self.analyze and candidates and coverage <= 0.4:
                                 noise_filter.apply(candidates, self.rules)
                                 scale = dimension_analyzer.analyze(
                                     page, candidates, lines, self.rules
@@ -245,7 +250,10 @@ class Batch:
                                     ),
                                 )
                             if self.analyze:
-                                noise_filter.filter_review_queue(candidates, page.rect * page.derotation_matrix, self.rules)
+                                noise_filter.filter_review_queue(
+                                    candidates, page.rect * page.derotation_matrix, self.rules, coverage,
+                                    page_rotation=page.rotation
+                                )
                             candidate_ids = candidate_store.save(self.db, page_id, candidates)
                             if getattr(self, "geometry", None):
                                 spatial.save_page(

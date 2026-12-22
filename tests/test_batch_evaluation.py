@@ -90,7 +90,8 @@ def test_evaluate_scopes_counts_and_missing_metrics(tmp_path):
                 first = next(fitz.Rect(w[:4]) for w in words if w[4] == prefix)
                 second = next(fitz.Rect(w[:4]) for w in words if w[4] == value)
                 labels.append(
-                    dict(kind=kind, value=value, bbox=list(first | second), requires_review=True)
+                    dict(kind=kind, value=f"TYPE {value}" if kind == "UNIT_TYPE" else value,
+                         bbox=list(first | second), requires_review=True)
                 )
         annotation = dict(
             schema_version=1,
@@ -105,7 +106,7 @@ def test_evaluate_scopes_counts_and_missing_metrics(tmp_path):
                     complete=True,
                     floor="1",
                     building=None,
-                    units=[dict(space="X", number="001", type="A1")],
+                    units=[dict(space="X", number="001", type="TYPE A1")],
                     labels=labels,
                 )
             ],
@@ -118,6 +119,8 @@ def test_evaluate_scopes_counts_and_missing_metrics(tmp_path):
         (result,) = list((tmp_path / "reports").glob("Evaluation_*.json"))
         report = json.loads(result.read_text())
         assert report["floor_accuracy"] == 1
+        assert report["suggested_pairs"]["tp"] == 1
+        assert report["mean_pair_suggestions_per_page"] == 1
         assert report["review_candidate_retention"] == 1
         assert report["registered_output"]["pdf_unit_numbers"]["fn"] == 1
         assert report["registered_output"]["pdf_unit_numbers"]["precision"] is None

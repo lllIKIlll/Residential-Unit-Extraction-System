@@ -30,8 +30,8 @@ def rules_from(path: Path) -> dict:
     )
     if not isinstance(rules, dict):
         raise ValueError("识别规则须为 JSON 对象")
-    rules.setdefault("page_edge_fraction", 0.04)
-    rules.setdefault("max_label_chars", 24)
+    rules.setdefault("page_edge_fraction", 0.08)
+    rules.setdefault("max_label_chars", 10)
     thresholds.update(("page_edge_fraction", "max_label_chars"))
     unexpected = rules.keys() ^ (thresholds | vocabulary)
     if unexpected:
@@ -50,6 +50,7 @@ def rules_from(path: Path) -> dict:
     if (
         rules["page_edge_fraction"] >= 0.5
         or type(rules["max_label_chars"]) is not int
+        or rules["max_label_chars"] < 2
         or rules["scale_error_fraction"] >= 1
         or rules["midpoint_fraction"] > 0.5
         or rules["bubble_min_em"] > rules["bubble_max_em"]

@@ -8,6 +8,10 @@ from .database_manager import encode
 DEFAULT = Path(__file__).resolve().parents[1] / "config/confidence_rules.json"
 
 
+SCREEN_WEIGHTS = dict(peripheral=-10, interior=8, large_font=-12, normal_font=7,
+                      address=-35, room_type=40)
+
+
 def load(path: Path) -> dict:
     rules = json.loads(path.read_text(encoding="utf-8-sig"))
     defaults = json.loads(DEFAULT.read_text(encoding="utf-8"))
@@ -26,7 +30,8 @@ def load(path: Path) -> dict:
 
 
 def score(rules: dict, signals: list[str], blockers: list[str] = ()) -> tuple:
-    applied = {key: rules["weights"][key] for key in signals}
+    weights = SCREEN_WEIGHTS | rules["weights"]
+    applied = {key: weights[key] for key in signals}
     value = max(0, min(100, sum(applied.values())))
     if blockers:
         value = min(value, rules["medium"] - 1)
@@ -38,6 +43,14 @@ def candidate(row, role: str, rules: dict) -> tuple:
     tags = set(json.loads(row["candidate_categories"]))
     hints = json.loads(row["details"])
     signals, blockers = [], []
+    screen = hints.get("candidate_screen")
+    if screen:
+        signals.extend(("peripheral" if screen["peripheral"] else "interior",
+                        "large_font" if screen["large_font"] else "normal_font"))
+        if screen["address"]:
+            signals.append("address")
+        if role == "UNIT_TYPE" and screen["room_type"]:
+            signals.append("room_type")
     if row["candidate_type"] == role:
         signals.append("explicit")
     if any(ch.isdigit() for ch in row["candidate_value"]):

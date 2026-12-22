@@ -8,6 +8,7 @@ from pathlib import Path
 
 from shapely import from_wkt
 
+from .candidate_store import type_label
 from .database_manager import encode, now
 from .spatial import uid
 
@@ -25,7 +26,7 @@ def _text(value: object, field: str) -> str:
 def _candidate(db, key, page, role, regions):
     row = db.execute(
         """
-        SELECT c.candidate_value,c.candidate_categories,c.decision_status,l.region_key
+        SELECT c.candidate_value,c.normalized_label,c.candidate_categories,c.decision_status,l.region_key
         FROM text_candidates c LEFT JOIN spatial_labels l USING(candidate_id)
         WHERE c.candidate_id=? AND c.page_id=?
     """,
@@ -54,7 +55,7 @@ def _candidate(db, key, page, role, regions):
         raise ValueError(f"候选 {key} 与标注角色、页面或处置状态不符")
     if row["region_key"] and row["region_key"] not in regions:
         raise ValueError(f"候选 {key} 位于另一区域")
-    return row["candidate_value"]
+    return type_label(row) if role == "UNIT_TYPE" else row["candidate_value"]
 
 
 def _number(db, project, building, floor, dwelling, rules):

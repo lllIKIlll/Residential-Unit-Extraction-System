@@ -5,7 +5,7 @@ import sqlite3
 from collections.abc import Iterator
 from pathlib import Path
 
-from . import candidate_store, excel_exporter, floor_index
+from . import candidate_store, excel_exporter, floor_index, floor_review
 from .database_manager import encode
 
 FILES = """
@@ -102,6 +102,11 @@ def generate(
     extra = []
     if candidates:
         extra.append(("Floor_Index", floor_index.HEADERS, floor_index.rows(db, batch_id)))
+        range_rows, revisions = floor_review.load(db, batch_id)
+        extra.extend((
+            ("Typical_Floor_Review", floor_review.RANGE_HEADERS, range_rows),
+            ("Revision_Review", floor_review.REVISION_HEADERS, revisions),
+        ))
         stages = [("REVIEW", "Candidate_Review"), ("CONTEXT", "Context")]
         if command in ("analyze", "geometry", "match"):
             stages.append(("EXCLUDED", "Exclusion_Log"))

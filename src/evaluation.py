@@ -9,6 +9,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from .database_manager import encode
+from .candidate_store import type_label
 from .acceptance_audit import audit as audit_history
 from .dwellings import LATEST
 
@@ -214,6 +215,17 @@ def run(db, batch: str, annotations: Path, output: Path) -> Path:
         expected_pairs = [
             (_norm(u["number"]), _norm(u["type"])) for u in truth if u["number"] and u["type"]
         ]
+        suggestions = [
+            (_norm(r["number"]), _norm(type_label(r)))
+            for r in db.execute(
+                """SELECT n.candidate_value AS number,t.candidate_value,t.normalized_label
+                   FROM spatial_pairs m JOIN text_candidates n ON n.candidate_id=m.number_id
+                   JOIN text_candidates t ON t.candidate_id=m.type_id
+                   WHERE m.page_id=? AND m.decision IN ('PROVISIONAL','LABEL_GROUP')""",
+                (pid,),
+            )
+        ]
+        audit["pair_suggestion_rows"] += len(suggestions)
         for key, want, have in (
             ("pdf_unit_numbers", expected_num, [_norm(u["unit_id"]) for u in pdf_rows]),
             (
@@ -229,6 +241,8 @@ def run(db, batch: str, annotations: Path, output: Path) -> Path:
         ):
             comparisons[key][0].extend((pid, x) for x in want)
             comparisons[key][1].extend((pid, x) for x in have)
+        comparisons["suggested_pairs"][0].extend((pid, x) for x in expected_pairs)
+        comparisons["suggested_pairs"][1].extend((pid, x) for x in suggestions)
         floor_ok = _norm(page["floor_id"]) == _norm(label_page["floor"])
         audit["floor_exact"] += floor_ok
         audit["building_exact"] += _norm(page["building_id"]) == _norm(label_page["building"])
@@ -246,6 +260,7 @@ def run(db, batch: str, annotations: Path, output: Path) -> Path:
                 u["number"] is None and u["type"] is not None for u in truth
             )
         labels = [(t["kind"], _norm(t["value"]), _box(t["bbox"])) for t in label_page["labels"]]
+        labelled_types = {value for kind, value, _ in labels if kind == "UNIT_TYPE"}
         preds = []
         for c in db.execute("SELECT * FROM text_candidates WHERE page_id=?", (pid,)):
             if c["decision_status"] != "REVIEW":
@@ -277,7 +292,10 @@ def run(db, batch: str, annotations: Path, output: Path) -> Path:
                 if k in json.loads(c["candidate_categories"]):
                     box = json.loads(c["source_bbox"])
                     if box[0] < box[2] and box[1] < box[3]:
-                        preds.append((k, _norm(c["candidate_value"]), box))
+                        value = _norm(c["candidate_value"])
+                        if k == "UNIT_TYPE" and (printed := _norm(type_label(c))) in labelled_types:
+                            value = printed
+                        preds.append((k, value, box))
         matches = _match_regions(labels, preds, overlap)
         unmet = [label_page["labels"][i] for i in range(len(labels)) if i not in matches]
         audit["reference_labels"] += len(labels)
@@ -300,6 +318,7 @@ def run(db, batch: str, annotations: Path, output: Path) -> Path:
                 )
             )
     diagnostics = {name: _multiset(want, have) for name, (want, have) in comparisons.items()}
+    suggested_pairs = diagnostics.pop("suggested_pairs")
     trail = audit_history(db, batch, project)
     pending = [
         name
@@ -331,6 +350,9 @@ def run(db, batch: str, annotations: Path, output: Path) -> Path:
         and config["processing_status"] == "COMPLETED",
         acceptance_status="UNVERIFIED",
         registered_output=diagnostics,
+        suggested_pairs=suggested_pairs,
+        mean_candidate_rows_per_page=_ratio(audit["candidate_review_rows"], audit["pages"]),
+        mean_pair_suggestions_per_page=_ratio(audit["pair_suggestion_rows"], audit["pages"]),
         audit=dict(audit),
         floor_accuracy=_ratio(audit["floor_exact"], audit["pages"]),
         building_accuracy=_ratio(audit["building_exact"], audit["pages"]),
