@@ -148,9 +148,10 @@ def test_temp_stability_overlap_and_real_number_history(plan):
 
     summary = export_simple(db, batch, folder / "Check.xlsx", reviewed=True)
     with closing(load_workbook(summary, read_only=True)) as book:
-        (paired,) = book["已确认配对"].iter_rows(min_row=2, values_only=True)
-        assert paired[2:4] == ("901", "TYPE A1") and all(paired[6:9])
-        assert any(row[-1] == "缺原图住宅号" for row in book["待补证据"].values)
+        rows = list(book["住宅配对核对"].values)
+        assert rows[0] == ("住宅号", "房型编号", "备注")
+        assert any(row[:2] == ("901", "TYPE A1") and row[2].startswith("已确认") for row in rows)
+        assert any(row[0] is None and row[2].startswith("缺原图住宅号") for row in rows)
 
     _, path = manifest(db, folder, "stale", [revised])
     with pytest.raises(ValueError, match="版本"):
@@ -255,3 +256,55 @@ def test_label_group_distinguishes_underline_and_long_wall():
         assert db.execute("SELECT decision FROM spatial_pairs ORDER BY page_id").fetchall() == [
             ("LABEL_GROUP",), ("BLOCKED",)
         ]
+
+
+@pytest.mark.parametrize(("command", "prefix"), [("analyze", "Analysis"), ("match", "Match")])
+def test_exports_pairs_even_when_revisions_overlap(tmp_path, command, prefix):
+    first = tmp_path / "A-09 (A) V1.pdf"
+    revised = tmp_path / "A-09 (B) V1.pdf"
+    make_plan(first)
+    with fitz.open(first) as doc:
+        doc.set_metadata({"title": "Revision B"})
+        doc.save(revised)
+    assert main([
+        command, "--input", str(tmp_path), "--project", "site",
+        "--db", str(tmp_path / "db.sqlite"), "--output", str(tmp_path),
+        "--logs", str(tmp_path / "logs"),
+    ]) == 0
+    with closing(connect(tmp_path / "db.sqlite")) as db:
+        assert db.execute("""
+            SELECT count(*) FROM spatial_pairs WHERE decision='UNRESOLVED'
+             AND json_array_length(evidence,'$.same_floor_overlap')=1
+        """).fetchone()[0] == 2
+    book_path = next((tmp_path / "excel").glob(f"{prefix}_*_简易版.xlsx"))
+    with closing(load_workbook(book_path, read_only=True)) as book:
+        assert book.sheetnames == ["住宅配对核对"]
+        header, *rows = book["住宅配对核对"].values
+        assert header == ("住宅号", "房型编号", "备注")
+        assert len(rows) == 2 and all(r[2].startswith("待核，同层有多份图") for r in rows)
+        assert all(r[:2] == ("901", "TYPE A1") for r in rows)
+        assert all(any(p.name in r[2] for r in rows) for p in (first, revised))
+
+
+def test_manual_lane_for_plausible_pair_without_spatial_evidence(tmp_path):
+    import json
+    pdf = tmp_path / "no-closed-region.pdf"
+    with fitz.open() as doc:
+        page = doc.new_page()
+        page.draw_line((90, 120), (205, 120), width=1)
+        for text, y in (("LEVEL 4 FLOOR PLAN", 55), ("B2-0803", 164), ("STUDIO", 178)):
+            page.insert_text((110, y), text, fontsize=10)
+        doc.save(pdf)
+    assert main([
+        "match", "--input", str(pdf), "--project", "manual",
+        "--db", str(tmp_path / "manual.db"), "--output", str(tmp_path),
+        "--logs", str(tmp_path / "logs")
+    ]) == 0
+    with closing(connect(tmp_path / "manual.db")) as db:
+        decision, evidence = db.execute("SELECT decision,evidence FROM spatial_pairs").fetchone()
+        assert decision == "MANUAL_REVIEW"
+        assert "缺同一闭合空间证据" in json.loads(evidence)["manual_review_reasons"]
+    path = next((tmp_path / "excel").glob("*简易版.xlsx"))
+    with closing(load_workbook(path, read_only=True)) as book:
+        (row,) = list(book.active.values)[1:]
+        assert row[:2] == ("B2-0803", "STUDIO") and row[2].startswith("人工审核")

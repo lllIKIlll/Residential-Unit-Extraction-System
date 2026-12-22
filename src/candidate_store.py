@@ -142,7 +142,7 @@ HEADERS = (
 def type_label(row) -> str:
     """Keep a printed TYPE prefix in residential outputs."""
     label = row["normalized_label"]
-    return label if label.upper().startswith("TYPE ") else row["candidate_value"]
+    return label if label.upper().startswith(("TYPE ", "UNIT TYPE ", "APT TYPE ")) else row["candidate_value"]
 
 
 def sheet_rows(db: sqlite3.Connection, batch: str, status: str) -> Iterator[tuple]:

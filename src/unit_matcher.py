@@ -12,7 +12,7 @@ from .database_manager import encode
 def _family(candidate):
     return candidate.kind == "UNIT_TYPE" or (
         "UNIT_TYPE" in candidate.categories
-        and ("ROOM_DESCRIPTOR" in candidate.categories or candidate.label.upper() == "PENTHOUSE")
+        and bool(candidate.categories.intersection({"ROOM_DESCRIPTOR", "DWELLING_TYPE_WORD"}))
     )
 
 
@@ -31,8 +31,10 @@ def _label_group(number, family, source_neighbor, descriptor):
                    and abs(number.obj.line - family.obj.line) == 1)
     if family.kind == "UNIT_TYPE":
         return consecutive and (number.explicit or source_neighbor)
-    return bool(re.fullmatch(r"[A-Z]?\d+(?:[.-]\d+)?", number.value, re.I)
-                and (descriptor or family.label.upper() == "PENTHOUSE"))
+    return bool(descriptor and re.fullmatch(
+        r"(?:[A-Z]{1,3}\d*[-/])?[A-Z]{0,3}\d+(?:[./-]\d+)?[A-Z]?",
+        number.value, re.I,
+    ))
 
 
 def _label_separator(segment, number):
@@ -71,7 +73,7 @@ def save_pairs(db, page_id, entries, assignment, regions, walls, cfg):
     for i, number in ids:
         neighbors = {text for n in number.hints.get("neighbors", []) for text in n["ids"]}
         descriptors = {text for n in number.hints.get("residential_context", [])
-                       if n["kind"] == "ROOM_DESCRIPTOR" for text in n["ids"]}
+                       if n["kind"] in ("ROOM_DESCRIPTOR", "DWELLING_TYPE_WORD") for text in n["ids"]}
         nearby_types = type_index.query(
             Point(*number.center), predicate="dwithin", distance=cfg["link_distance_pt"]
         )

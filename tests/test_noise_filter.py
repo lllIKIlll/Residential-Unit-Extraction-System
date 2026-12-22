@@ -138,7 +138,7 @@ def test_batch_candidate_screening(tmp_path):
         doc.save(path)
     assert main(["analyze", "--input", str(path), "--db", str(tmp_path / "db"),
                  "--logs", str(tmp_path / "logs"), "--output", str(tmp_path)]) == 0
-    rows = [json.loads(line) for line in next((tmp_path / "json").glob("*.jsonl")).open()]
+    rows = [json.loads(line) for line in next((tmp_path / "json").glob("Candidates_*.jsonl")).open()]
     labels = {r["normalized_label"]: r for r in rows}
     for label in ["TOILET", "109", "UNIT 103"]:
         assert labels[label]["decision_status"] == "EXCLUDED"
@@ -164,3 +164,22 @@ def test_direction_uses_display_rotation():
         candidates = detect(list(enumerate(extract(page), 1)), Assessment(Status.USABLE, [], {}), cfg)
         filter_review_queue(candidates, page.rect * page.derotation_matrix, cfg, page_rotation=90)
     assert {c.label: c.status for c in candidates} == {"TYPE B1": "REVIEW", "TYPE B2": "EXCLUDED"}
+
+
+def test_length_and_added_vocabulary():
+    from src.noise_filter import filter_review_queue
+
+    candidates = run([
+        (80, 100, "APARTMENT W-0102"),
+        (80, 140, "APARTMENT W-01023"),
+        (80, 180, "DWELLING N-301"),
+        (80, 220, "UNIT TYPE C1"),
+        (80, 260, "SUB PENTHOUSE"),
+    ])
+    filter_review_queue(candidates, fitz.Rect(0, 0, 600, 800), {})
+    by_label = {c.label: c for c in candidates}
+    assert by_label["APARTMENT W-0102"].status == "REVIEW"
+    assert by_label["APARTMENT W-01023"].status == "EXCLUDED"
+    assert by_label["DWELLING N-301"].kind == "UNIT_ID"
+    assert by_label["UNIT TYPE C1"].kind == "UNIT_TYPE"
+    assert "DWELLING_TYPE_WORD" in by_label["SUB PENTHOUSE"].categories

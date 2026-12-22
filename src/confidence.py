@@ -110,12 +110,42 @@ def save_page_scores(db, page_id, rules):
            WHERE c.page_id=? AND c.decision_status='REVIEW'""", (page_id,)
     )
     updates = []
+    grades = {}
     for row in candidates:
-        best = best_score(role_scores(row, rules))
+        by_role = role_scores(row, rules)
+        best = best_score(by_role)
+        grades[row["candidate_id"]] = by_role
         updates.append((best.get("score"), best.get("grade"), row["candidate_id"]))
     db.executemany(
         "UPDATE text_candidates SET confidence_score=?,confidence_level=? WHERE candidate_id=?", updates
     )
+
+
+    for pair in db.execute(
+        """SELECT m.*, n.region_key AS number_region,t.region_key AS type_region,
+                  s.boundary_status
+           FROM spatial_pairs m
+           JOIN spatial_labels n ON n.candidate_id=m.number_id
+           JOIN spatial_labels t ON t.candidate_id=m.type_id
+           LEFT JOIN spatial_regions s ON s.page_id=m.page_id AND s.region_key=n.region_key
+           WHERE m.page_id=? AND m.decision IN ('PROVISIONAL','LABEL_GROUP')""", (page_id,)
+    ).fetchall():
+        reasons = []
+        for role, cid, label in (
+            ("UNIT_ID", pair["number_id"], "住宅号"), ("UNIT_TYPE", pair["type_id"], "房型"),
+        ):
+            if grades.get(cid, {}).get(role, {}).get("grade", "LOW") == "LOW":
+                reasons.append(f"{label}置信度低")
+        if pair["number_region"] != pair["type_region"] or pair["boundary_status"] != "CLOSED":
+            reasons.append("缺同一闭合空间证据")
+        if reasons:
+            evidence = json.loads(pair["evidence"])
+            evidence["manual_review_reasons"] = reasons
+            db.execute(
+                """UPDATE spatial_pairs SET decision='MANUAL_REVIEW',evidence=?
+                   WHERE page_id=? AND number_id=? AND type_id=?""",
+                (encode(evidence), page_id, pair["number_id"], pair["type_id"]),
+            )
 
 
 def score_batch(db, batch, package, rules):
@@ -187,5 +217,5 @@ def score_batch(db, batch, package, rules):
         if r["decision"] == "PROVISIONAL":
             signals.append("pair_provisional")
         else:
-            blockers.append(r["decision"])
+            blockers.extend(e.get("manual_review_reasons") or [r["decision"]])
         put("PAIR", f"{r['number_id']}:{r['type_id']}", score(rules, signals, blockers))

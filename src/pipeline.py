@@ -119,7 +119,7 @@ class Batch:
                     (self.id, project),
                 )
         self.analyze = command in ("analyze", "geometry", "match")
-        self.match = command == "match"
+        self.match = command in ("analyze", "match")
         files = discover(source)
         if not files:
             raise ValueError(f"未找到 PDF 文件 {source}")

@@ -128,10 +128,10 @@ def generate(
             extra.append(
                 (name, candidate_store.HEADERS, candidate_store.sheet_rows(db, batch_id, status))
             )
-    if command in ("geometry", "match"):
+    if command in ("analyze", "geometry", "match"):
         from .spatial_reports import sheets
 
-        extra.extend(sheets(db, batch_id, command == "match"))
+        extra.extend(sheets(db, batch_id, command in ("analyze", "match")))
     excel_exporter.export(
         excel,
         records,

@@ -44,7 +44,7 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
             "finalize",
             "debug-pdf",
         ),
-        help="inspect 检查文件和页面，extract 另导出原始文字表，candidates 生成待核候选，analyze 另分析干扰与尺寸",
+        help="inspect 检查文件和页面，extract 另导出原始文字表，candidates 生成待核候选，analyze 分析干扰、尺寸和住宅配对",
     )
     parser.add_argument("--input", type=Path, default=ROOT / "input_pdfs", help="PDF 文件或目录")
     parser.add_argument(
@@ -191,7 +191,7 @@ def run(args: argparse.Namespace, logger: logging.Logger, batch_id: str) -> int:
             from src import confidence
 
             batch.candidate_scoring = confidence.load(args.confidence_rules)
-        if args.command in ("geometry", "match"):
+        if args.command in ("analyze", "geometry", "match"):
             batch.geometry = spatial.load_rules(args.spatial_rules)
         state = "FAILED"
         try:
@@ -201,7 +201,7 @@ def run(args: argparse.Namespace, logger: logging.Logger, batch_id: str) -> int:
             )
             if rules:
                 print(write_json(db, batch_id, args.output).resolve())
-            if args.command in ("geometry", "match"):
+            if args.command in ("analyze", "geometry", "match"):
                 from src.spatial_reports import write_geometry
 
                 print(write_geometry(db, batch_id, args.output).resolve())

@@ -522,26 +522,16 @@ def export(db, batch: str, output: Path, rules: dict, *, package: str | None = N
             (project,),
         ),
     )
+    from . import floor_index, floor_review
+
+    write_sheet(book, "Floor_Index", floor_index.HEADERS, floor_index.rows(db, batch))
+    ranges, revisions = floor_review.load(db, batch)
+    write_sheet(book, "Typical_Floor_Review", floor_review.RANGE_HEADERS, ranges)
+    write_sheet(book, "Revision_Review", floor_review.REVISION_HEADERS, revisions)
     book.save(path)
     from .simple_excel import export as export_simple
 
-    page_backlog = []
-    for page_id, page in pages.items():
-        approved = events.get(("page", page_id), {}).get("action") in FINAL_ACTIONS
-        if not approved or pending[page_id]:
-            reason = "本页尚未完成复核" if not approved else "本页候选尚未全部处置"
-            page_backlog.append((
-                page["building_id"], page["floor_id"], None, None, None,
-                "页面待核", page["file_name"], page["page_number"], None,
-                f"页面 {page_id}", f"{reason}，未处置候选 {pending[page_id]} 条",
-            ))
-    for name, error in db.execute(
-        """SELECT file_name,error_message FROM pdf_files
-           WHERE batch_id=? AND processing_status!='DONE'""", (batch,)
-    ):
-        page_backlog.append((None, None, None, None, None, "文件待核", name, None, None,
-                             None, error or "文件处理未完成"))
-    export_simple(db, batch, path, reviewed=True, page_backlog=page_backlog)
+    export_simple(db, batch, path, reviewed=True)
     return path
 
 

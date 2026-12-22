@@ -31,7 +31,7 @@ def rules_from(path: Path) -> dict:
     if not isinstance(rules, dict):
         raise ValueError("识别规则须为 JSON 对象")
     rules.setdefault("page_edge_fraction", 0.08)
-    rules.setdefault("max_label_chars", 10)
+    rules.setdefault("max_label_chars", 16)
     thresholds.update(("page_edge_fraction", "max_label_chars"))
     unexpected = rules.keys() ^ (thresholds | vocabulary)
     if unexpected:
@@ -279,6 +279,14 @@ def _join(parts: list[Part], mapping: dict, rules: dict) -> Iterator[tuple[list[
             yield [part], normalize(part.raw)
 
 
+BEDROOM_TYPE = re.compile(r"\d+\s*(?:BED|BR|BEDROOMS?|室|房)", re.I)
+DWELLING_TYPE = re.compile(
+    r"PENTHH?OUSE|SUB[ -]?PENTHOUSE|STUDIO|DUPLEX|TRIPLEX|LOFT|MAISONETTE|"
+    r"开间|复式|跃层|顶层公寓", re.I
+)
+ROOM_FEATURE = re.compile(r"EN[ -]?SUITE", re.I)
+
+
 def _classify(
     parts: list[Part], label: str, pattern: re.Pattern, mapping: dict, rules: dict
 ) -> Candidate:
@@ -298,6 +306,12 @@ def _classify(
     if m and value and any(c.isalnum() for c in value):
         kind = mapping[m[1].upper()]
         tags = {kind}
+    elif BEDROOM_TYPE.fullmatch(label):
+        tags = {"UNIT_TYPE", "ROOM_DESCRIPTOR"}
+    elif DWELLING_TYPE.fullmatch(label):
+        tags = {"UNIT_TYPE", "DWELLING_TYPE_WORD"}
+    elif ROOM_FEATURE.fullmatch(label):
+        tags = {"UNIT_TYPE", "ROOM_FEATURE"}
     elif any(c.isdigit() for c in label):
         tags.update(("UNIT_ID", "UNIT_TYPE"))
     elif (
@@ -340,8 +354,6 @@ def detect(items: list[tuple[int, TextObject]], check: Assessment, rules: dict) 
     for i, c in enumerate(out):
         grid[grid_cell(c.center, step)].append(i)
     for c in out:
-        if re.fullmatch(r"\d+\s*(?:BED|BR|BEDROOMS?|室|房)", c.label, re.I):
-            c.categories.add("ROOM_DESCRIPTOR")
         if re.fullmatch(r"\d+(?:[.,]\d+)?\s*(?:m2|sqm|平方米)", c.label, re.I):
             c.categories.add("AREA")
     styles = Counter(c.style for c in out)
@@ -358,7 +370,7 @@ def detect(items: list[tuple[int, TextObject]], check: Assessment, rules: dict) 
             other = out[j]
             if other is c:
                 continue
-            descriptor = other.categories.intersection({"ROOM_DESCRIPTOR", "AREA"})
+            descriptor = other.categories.intersection({"ROOM_DESCRIPTOR", "DWELLING_TYPE_WORD", "AREA"})
             if not descriptor and (not other.explicit or other.kind == c.kind):
                 continue
             delta, off = _project(c.center, other.center, c.obj.direction)
@@ -369,7 +381,7 @@ def detect(items: list[tuple[int, TextObject]], check: Assessment, rules: dict) 
             if descriptor:
                 if (
                     abs(delta) <= rules["alignment_em"] * c.obj.size
-                    and not c.categories.intersection({"AREA", "ROOM_DESCRIPTOR"})
+                    and not c.categories.intersection({"AREA", "ROOM_DESCRIPTOR", "DWELLING_TYPE_WORD", "ROOM_FEATURE"})
                     and any(s.isdigit() for s in c.value)
                 ):
                     cue = next(iter(descriptor))
@@ -377,7 +389,7 @@ def detect(items: list[tuple[int, TextObject]], check: Assessment, rules: dict) 
                         dict(ids=other.ids, kind=cue, distance_pt=round(math.hypot(delta, off), 3))
                     )
                     c.positive.append(
-                        f"对齐的{'卧室描述' if cue == 'ROOM_DESCRIPTOR' else '面积文字'} {other.ids}"
+                        f"对齐的{'卧室描述' if cue != 'AREA' else '面积文字'} {other.ids}"
                     )
                 continue
             role = "UNIT_ID" if other.kind == "UNIT_TYPE" else "UNIT_TYPE"

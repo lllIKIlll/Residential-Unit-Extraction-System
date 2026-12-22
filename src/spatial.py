@@ -273,7 +273,9 @@ def flag_repeated_sheets(db, batch):
                     (encode(evidence), page["page_id"]),
                 )
                 db.execute(
-                    """UPDATE spatial_pairs SET decision='UNRESOLVED'
-                              WHERE page_id=? AND decision IN ('PROVISIONAL','LABEL_GROUP')""",
-                    (page["page_id"],),
+                    """UPDATE spatial_pairs SET decision=CASE WHEN decision='MANUAL_REVIEW'
+                                       THEN decision ELSE 'UNRESOLVED' END,
+                                 evidence=json_set(evidence, '$.same_floor_overlap', json(?))
+                              WHERE page_id=? AND decision IN ('PROVISIONAL','LABEL_GROUP','MANUAL_REVIEW')""",
+                    (encode(peers), page["page_id"]),
                 )

@@ -182,7 +182,6 @@ def apply(candidates: list[Candidate], cfg: dict) -> None:
 
 
 ADDRESS = re.compile(r"^NO\.\s*\d|\b(?:STREET|PARADE|AVENUE|LANE)$|\bCAR\s*PARK\b", re.I)
-ROOM_TYPE_TEXT = re.compile(r"\b(?:PENTHH?OUSE|EN[ -]?SUITE)\b", re.I)
 ORDINARY_LABEL = re.compile(
     r"(?:TOILETS?|MUSIC|KITCHEN|BATHROOM|LAUNDRY|BALCONY|STORE|STORAGE|LOBBY|"
     r"ENTRY|OFFICE|GARDEN|TERRACE|PLANT|LIFTS?|VOID|ROOF|BEDROOM|LIVING|DINING|"
@@ -193,7 +192,7 @@ ORDINARY_LABEL = re.compile(
 def filter_review_queue(candidates, page_bounds, cfg, image_coverage=0, *, page_rotation=0):
     """Apply hard screening and record independent scoring evidence."""
     margin = cfg.get("page_edge_fraction", 0.08)
-    limit = cfg.get("max_label_chars", 10)
+    limit = cfg.get("max_label_chars", 16)
     for c in candidates:
         if c.status != "REVIEW" and not (image_coverage > 0.4 and c.status == "CONTEXT"):
             continue
@@ -203,7 +202,7 @@ def filter_review_queue(candidates, page_bounds, cfg, image_coverage=0, *, page_
         direction = math.degrees(math.atan2(dy, dx)) + page_rotation
         angle = abs((direction + 90) % 180 - 90)
         address = bool(ADDRESS.search(label))
-        room_type = bool(ROOM_TYPE_TEXT.search(label))
+        room_type = bool(c.categories.intersection({"DWELLING_TYPE_WORD", "ROOM_FEATURE"}))
         reasons = []
         if image_coverage > 0.4:
             reasons.append(f"页面图片覆盖率 {image_coverage:.1%} 超过 40%")
@@ -219,9 +218,6 @@ def filter_review_queue(candidates, page_bounds, cfg, image_coverage=0, *, page_
             c.negative.extend(reasons)
             c.note = "按项目筛选规则排除，保留来源供复核"
             continue
-        if room_type and not c.explicit:
-            c.categories.discard("UNIT_ID")
-            c.categories.add("UNIT_TYPE")
         edge = (min(x - page_bounds.x0, page_bounds.x1 - x) < page_bounds.width * margin
                 or min(y - page_bounds.y0, page_bounds.y1 - y) < page_bounds.height * margin)
         c.hints["candidate_screen"] = dict(address=address, room_type=room_type,

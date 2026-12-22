@@ -87,8 +87,10 @@ def test_review_cli_manual_number_and_retry(plan, tmp_path):  # noqa: F811
     assert trail["numeric_registrations_checked"] == 1
     assert trail["isolated_numeric_false_accepts"] == 0
     with closing(load_workbook(companion(report), read_only=True)) as book:
-        (row,) = book["住宅明细"].iter_rows(min_row=2, values_only=True)
-        assert row[2] is None and row[5] == "人工录入待验证" and row[8] == "0001"
+        rows = list(book["住宅配对核对"].iter_rows(min_row=2, values_only=True))
+        (row,) = [r for r in rows if "人工住宅号 0001 待验证" in r[2]]
+        assert row[:2] == (None, "TYPE B1")
+        assert any(r[:2] == ("901", "TYPE A1") and "自动配对" in r[2] for r in rows)
 
 
 def test_review_stale_formula_and_final(plan):  # noqa: F811
@@ -120,7 +122,7 @@ def test_review_stale_formula_and_final(plan):  # noqa: F811
     final = review.export(db, batch, folder, rules)
     assert final.name == "Residential_Extraction_FINAL.xlsx"
     with closing(load_workbook(final.with_stem(final.stem + "_简易版"), read_only=True)) as book:
-        assert len(list(book["待补证据"].values)) == 1
+        assert len(list(book["住宅配对核对"].values)) == 1
 
 
 def test_count_conflict_rolls_back(plan):  # noqa: F811

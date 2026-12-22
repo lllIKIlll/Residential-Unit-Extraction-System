@@ -101,8 +101,9 @@ def _publish(db, batch, root, cfg, *, use_checkpoint) -> Path:
     staging.mkdir(parents=True)
     report, excel = generate(db, batch, staging, True, True)
     artifacts = dict(inspection=report, analysis=excel, candidates=write_json(db, batch, staging))
-    if use_checkpoint or "scoring" in cfg:
+    if cfg.get("spatial"):
         artifacts["geometry"] = write_geometry(db, batch, staging)
+    if use_checkpoint or "scoring" in cfg:
         artifacts["review"] = review.export(db, batch, staging / "review", cfg["scoring"])
     artifacts["analysis_summary"] = companion(excel)
     if "review" in artifacts:

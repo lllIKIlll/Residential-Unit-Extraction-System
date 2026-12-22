@@ -26,7 +26,7 @@ def safe_text(value: str) -> str:
     return text
 
 
-def write_sheet(book: Workbook, name: str, headers: str, rows: Iterable[tuple]) -> None:
+def write_sheet(book: Workbook, name: str, headers: str, rows: Iterable[tuple], *, widths=None) -> None:
     """Rotate sheets at the Excel row limit. Never interpret input as a formula."""
     labels = headers.split()
     last_col = get_column_letter(len(labels))
@@ -54,8 +54,9 @@ def write_sheet(book: Workbook, name: str, headers: str, rows: Iterable[tuple]) 
                 "校准",
                 "原文",
             )
+            default_width = 44 if any(k in label for k in wide) else max(15, len(label) * 2 + 6)
             sheet.column_dimensions[get_column_letter(i)].width = (
-                44 if any(k in label for k in wide) else max(15, len(label) * 2 + 6)
+                widths[i - 1] if widths else default_width
             )
         cells = [WriteOnlyCell(sheet, value=h) for h in labels]
         for cell in cells:

@@ -158,7 +158,7 @@ def test_reexport_completed_analyze_without_original_pdf(tmp_path, capsys):
         assert main(["batch-export", "--batch", batch, *args]) == 0
         (marker,) = list((tmp_path / "reports").glob("Batch_*/Run_Report.json"))
         artifacts = json.loads(marker.read_text(encoding="utf-8"))["artifacts"]
-        assert set(artifacts) == {"inspection", "analysis", "candidates", "analysis_summary"}
+        assert set(artifacts) == {"inspection", "analysis", "candidates", "analysis_summary", "geometry"}
         assert all((marker.parent / value).is_file() for value in artifacts.values())
 
 
@@ -182,10 +182,10 @@ def test_inspection_status_finalize_and_debug_copy(tmp_path, capsys):
     artifacts = json.loads(index.read_text(encoding="utf8"))["artifacts"]
     path_simple = index.parent / artifacts["analysis_summary"]
     with closing(load_workbook(path_simple, read_only=True)) as xlsx:
-        assert xlsx["住宅明细"].max_row in (None, 1)
+        assert xlsx.sheetnames == ["住宅配对核对"]
         assert any(
-            row[2] == "001" and row[5].startswith("待核")
-            for row in xlsx["优先待核"].iter_rows(min_row=2, values_only=True)
+            row[:2] == ("001", "TYPE A1") and row[2].startswith("自动配对，待确认")
+            for row in xlsx["住宅配对核对"].iter_rows(min_row=2, values_only=True)
         )
     assert main(["finalize", "--batch", batch, *options(tmp_path)]) == 1
     assert list((tmp_path / "reports").glob("*/Residential_Extraction_INITIAL.xlsx"))
