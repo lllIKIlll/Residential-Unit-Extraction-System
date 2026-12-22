@@ -281,9 +281,10 @@ def test_exports_pairs_even_when_revisions_overlap(tmp_path, command, prefix):
         assert book.sheetnames == ["住宅配对核对"]
         header, *rows = book["住宅配对核对"].values
         assert header == ("住宅号", "房型编号", "备注")
-        assert len(rows) == 2 and all(r[2].startswith("待核，同层有多份图") for r in rows)
-        assert all(r[:2] == ("901", "TYPE A1") for r in rows)
-        assert all(any(p.name in r[2] for r in rows) for p in (first, revised))
+        (row,) = rows
+        assert row[:2] == ("901", "TYPE A1")
+        assert revised.name in row[2] and first.name not in row[2]
+        assert "较新修订" in row[2]
 
 
 def test_manual_lane_for_plausible_pair_without_spatial_evidence(tmp_path):
@@ -308,3 +309,35 @@ def test_manual_lane_for_plausible_pair_without_spatial_evidence(tmp_path):
     with closing(load_workbook(path, read_only=True)) as book:
         (row,) = list(book.active.values)[1:]
         assert row[:2] == ("B2-0803", "STUDIO") and row[2].startswith("人工审核")
+
+
+def test_typical_export_suggests_floor_ids_without_changing_source_pairs(tmp_path):
+    pdf = tmp_path / "Typical.pdf"
+    with fitz.open() as doc:
+        page = doc.new_page()
+        page.draw_rect((50, 100, 490, 280), width=1)
+        for x, y, label in [
+            (60, 60, "LEVEL 6-8 - TYPICAL"),
+            (100, 145, "6.01"), (100, 160, "2 BED"),
+            (310, 145, "6.02"), (310, 160, "3 BED"),
+        ]:
+            page.insert_text((x, y), label, fontsize=10)
+        doc.save(pdf)
+    args = ["--db", str(tmp_path / "db.sqlite"), "--output", str(tmp_path),
+            "--logs", str(tmp_path / "logs")]
+    assert main(["match", "--input", str(pdf), "--project", "Typical", *args]) == 0
+    with closing(connect(tmp_path / "db.sqlite")) as db:
+        batch = db.execute("SELECT batch_id FROM processing_batches").fetchone()[0]
+        assert db.execute(
+            "SELECT count(*) FROM spatial_pairs WHERE decision IN ('LABEL_GROUP','MANUAL_REVIEW')"
+        ).fetchone()[0] == 2
+        assert db.execute("SELECT count(*) FROM dwelling_registry").fetchone()[0] == 0
+    assert main(["batch-export", "--batch", batch, *args]) == 0
+    for path in (tmp_path / "excel", next(tmp_path.glob("Batch_*")) / "excel"):
+        with closing(load_workbook(next(path.glob("*简易版.xlsx")), read_only=True)) as wb:
+            rows = list(wb.active.values)[1:]
+            assert {(n, t) for n, t, _ in rows} == {
+                (f"{floor}.{suffix}", f"{beds} BED")
+                for floor in (6, 7, 8) for suffix, beds in (("01", 2), ("02", 3))
+            }
+            assert sum("典型层展开待核" in note for _, _, note in rows) == 4

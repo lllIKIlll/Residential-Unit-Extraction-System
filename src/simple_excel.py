@@ -5,7 +5,7 @@ from pathlib import Path
 
 from openpyxl import Workbook
 
-from . import candidate_store, dwellings
+from . import candidate_store, dwellings, floor_review, pair_export
 from .excel_exporter import write_sheet
 
 
@@ -25,6 +25,8 @@ def export(db, batch: str, detailed: Path, *, reviewed=False) -> Path:
     book = Workbook(write_only=True)
     rows = []
     used = set()
+    registered = set()
+    registered_sources = set()
     project = db.execute(
         "SELECT project_label FROM batch_projects WHERE batch_id=?", (batch,)
     ).fetchone()
@@ -56,6 +58,10 @@ def export(db, batch: str, detailed: Path, *, reviewed=False) -> Path:
                     status = "已确认"
             number = None if ev.get("manual_number") else row["unit_id"]
             rows.append((number, row["unit_type"], _remark(status, *(source or (None, None)))))
+            if number is not None:
+                registered.add((row["building"], row["floor"], number.casefold()))
+                if row["batch_id"] == batch and source:
+                    registered_sources.add((ev.get("page_id"), number.casefold()))
 
     decisions = {
         (r["kind"], r["subject_id"]): r["action"]
@@ -68,6 +74,10 @@ def export(db, batch: str, detailed: Path, *, reviewed=False) -> Path:
     }
     used.update(cid for (kind, cid), action in decisions.items()
                 if kind == "candidate" and action in ("EXCLUDE", "MODIFY"))
+    pages = [page for page in floor_review.pages(db, batch)
+             if decisions.get(("page", page["page_id"])) != "EXCLUDE"]
+    by_page = {page["page_id"]: page for page in pages}
+    pairs = []
     for pair in db.execute(
         """SELECT m.page_id,m.number_id,m.type_id,m.decision,m.evidence,f.file_name,p.page_number,
                   n.candidate_value AS number,t.candidate_value,t.normalized_label
@@ -83,7 +93,7 @@ def export(db, batch: str, detailed: Path, *, reviewed=False) -> Path:
         (batch,),
     ):
         no, ty = pair["number_id"], pair["type_id"]
-        if no in used or ty in used or decisions.get(("page", pair["page_id"])) == "EXCLUDE":
+        if no in used or ty in used or pair["page_id"] not in by_page:
             continue
         status = (
             "待核，同层有多份图" if pair["decision"] == "UNRESOLVED" else "自动配对，待确认"
@@ -94,11 +104,13 @@ def export(db, batch: str, detailed: Path, *, reviewed=False) -> Path:
             if evidence.get("same_floor_overlap"):
                 reasons.append("同层有多份图")
             status = "人工审核：" + "、".join(reasons)
-        rows.append((
-            pair["number"], candidate_store.type_label(pair),
-            _remark(status, pair["file_name"], pair["page_number"]),
+        pairs.append(pair_export.Pair(
+            pair["page_id"], pair["number"], candidate_store.type_label(pair), status,
         ))
         used.update((no, ty))
+    for pair, number, status in pair_export.rows(pairs, pages, registered, registered_sources):
+        page = by_page[pair.page_id]
+        rows.append((number, pair.family, _remark(status, page["file_name"], page["page_number"])))
     write_sheet(book, "住宅配对核对", "住宅号 房型编号 备注", rows, widths=(18, 20, 78))
     book.save(dest)
     return dest

@@ -154,3 +154,19 @@ def test_typical_floor_and_revision_review():
     _, tied = sheets([page("11145-A-1010 (D) V1.pdf", "8"),
                       page("11145-A-1010 (D) V1.pdf", "8")])
     assert all(row[-2] == "修订优先顺序待核" for row in tied)
+
+
+def test_typical_suggestions_yield_to_independent_floor_plan():
+    from src.pair_export import Pair, rows
+
+    common = dict(building_id="A", floor_confidence=90, review_reasons=[], non_plan_title=False)
+    typical = dict(common, page_id=1, floor_id=None, file_name="Typical.pdf",
+                   floor_evidence={"coverage": "6-8", "members": [6, 7, 8],
+                                   "coverage_source": "PDF_TITLE"})
+    seventh = dict(common, page_id=2, floor_id="7", file_name="Level 7.pdf", floor_evidence={})
+    source = [Pair(1, "6.01", "TYPE A1", "待核"), Pair(1, "6.02", "TYPE B1", "待核")]
+    assert [number for _, number, _ in rows(source, [typical, seventh])] == [
+        "6.01", "6.02", "8.01", "8.02",
+    ]
+    unsupported = [source[0], Pair(1, "WEST02", "TYPE B1", "待核")]
+    assert [number for _, number, _ in rows(unsupported, [typical])] == ["6.01", "WEST02"]

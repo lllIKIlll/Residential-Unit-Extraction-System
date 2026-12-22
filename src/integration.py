@@ -157,7 +157,7 @@ def execute(db: sqlite3.Connection, batch: str, logger, *, export_only=False, ou
                 ).fetchone()
                 if (
                     legacy
-                    and legacy["command"] == "analyze"
+                    and legacy["command"] in ("analyze", "match")
                     and legacy["processing_status"] in ("COMPLETED", "COMPLETED_WITH_ERRORS")
                 ):
                     folder = _publish(
@@ -168,7 +168,7 @@ def execute(db: sqlite3.Connection, batch: str, logger, *, export_only=False, ou
                         use_checkpoint=False,
                     )
                     return folder, int(legacy["processing_status"] == "COMPLETED_WITH_ERRORS")
-            raise ValueError("需要已完成的 analyze 批次或通过 run 创建的批次")
+            raise ValueError("需要已完成的 analyze、match 批次或通过 run 创建的批次")
         root = Path(output or job["output_path"]).resolve()
         cfg = json.loads(job["settings"])
         terminal = ("COMPLETED", "COMPLETED_WITH_ERRORS")

@@ -13,24 +13,38 @@ REVISION_NAME = re.compile(
 )
 
 
+def revision_groups(pages):
+    """Group comparable versions by drawing scope, keeping unknown scopes separate."""
+    groups = defaultdict(list)
+    for page in pages:
+        match = REVISION_NAME.fullmatch(Path(page["file_name"]).stem)
+        if match and page["floor_id"] is not None:
+            key = (page["building_id"], page["floor_id"], match["drawing"].upper())
+            groups[key].append((page, match["revision"].upper(), match["version"]))
+    return groups
+
+
+def revision_keys(group):
+    """Only compare revisions in one naming system on unambiguous source floors."""
+    letters = all(revision.isalpha() for _, revision, _ in group)
+    numbers = all(revision.isdecimal() for _, revision, _ in group)
+    if not (letters or numbers) or any(page.get("floor_confidence") is None for page, _, _ in group):
+        return None
+    return [(revision if letters else int(revision), int(version or 0))
+            for _, revision, version in group]
+
+
 def sheets(pages):
     """Use page and filename evidence to prepare review rows."""
+    pages = list(pages)
     single = defaultdict(list)
-    revisions = defaultdict(list)
     ranges = []
     for page in pages:
         evidence = page["floor_evidence"] or {}
         if evidence.get("coverage"):
             ranges.append(page)
-        if page["floor_id"] is None:
-            continue
-        floor_key = (page["building_id"], page["floor_id"])
-        if page.get("floor_confidence") is not None:
-            single[floor_key].append(page)
-        match = REVISION_NAME.fullmatch(Path(page["file_name"]).stem)
-        if match:
-            drawing = match["drawing"].upper()
-            revisions[*floor_key, drawing].append((page, match["revision"].upper(), match["version"]))
+        if page["floor_id"] is not None and page.get("floor_confidence") is not None:
+            single[page["building_id"], page["floor_id"]].append(page)
 
     range_rows = []
     for page in ranges:
@@ -51,20 +65,14 @@ def sheets(pages):
             ))
 
     revision_rows = []
-    for (building, floor, drawing), group in revisions.items():
+    for (building, floor, drawing), group in revision_groups(pages).items():
         if len(group) < 2:
             continue
-        letters = all(revision.isalpha() for _, revision, _ in group)
-        numbers = all(revision.isdecimal() for _, revision, _ in group)
-        ordered = ((letters or numbers) and all(
-            page.get("floor_confidence") is not None for page, _, _ in group
-        ))
-        keys = [((revision if letters else int(revision)) if ordered else None, int(version or 0))
-                for _, revision, version in group]
-        counts = Counter(keys)
-        preferred = max(keys) if ordered else None
-        for (page, revision, version), key in zip(group, keys, strict=True):
-            if not ordered or counts[preferred] > 1:
+        keys = revision_keys(group)
+        preferred = max(keys) if keys else None
+        counts = Counter(keys or ())
+        for (page, revision, version), key in zip(group, keys or [None] * len(group), strict=True):
+            if keys is None or counts[preferred] > 1:
                 result = "修订优先顺序待核"
             elif key == preferred:
                 result = "较新修订候选，待人工确认"
@@ -77,18 +85,25 @@ def sheets(pages):
     return range_rows, revision_rows
 
 
-def load(db, batch):
-    """Read one batch, with suggestions counted on the physical source page."""
-    pages = []
+def pages(db, batch):
+    """Read page metadata for the current project batch."""
     for row in db.execute("""
-        SELECT p.floor_id,p.building_id,p.floor_confidence,p.floor_evidence,
-               f.file_name,f.file_hash,p.page_number,
+        SELECT p.page_id,p.floor_id,p.building_id,p.floor_confidence,p.floor_evidence,
+               p.review_reasons,f.file_id,f.file_name,f.file_hash,p.page_number,
+               EXISTS(SELECT 1 FROM pdf_text_objects t WHERE t.page_id=p.page_id AND t.visible=1
+                   AND upper(t.normalized_text) IN ('GENERAL NOTES AND LEGENDS','COVER SHEET')
+               ) AS non_plan_title,
                (SELECT count(*) FROM spatial_pairs m WHERE m.page_id=p.page_id
                 AND m.decision IN ('PROVISIONAL','LABEL_GROUP')) AS pair_suggestions
         FROM pdf_pages p JOIN pdf_files f USING(file_id)
         WHERE f.batch_id=? ORDER BY f.file_id,p.page_number
     """, (batch,)):
         page = dict(row)
-        page["floor_evidence"] = json.loads(page["floor_evidence"] or "{}")
-        pages.append(page)
-    return sheets(pages)
+        for name, default in (("floor_evidence", "{}"), ("review_reasons", "[]")):
+            page[name] = json.loads(page[name] or default)
+        yield page
+
+
+def load(db, batch):
+    """Review sheets count paired suggestions on the physical source page."""
+    return sheets(pages(db, batch))
