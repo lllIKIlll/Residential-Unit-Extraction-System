@@ -12,6 +12,19 @@ REVISION_NAME = re.compile(
     r"(?:\s+V(?P<version>\d+))?", re.I
 )
 
+SECONDARY_PLAN = re.compile(
+    r"\b(?:CONCRETE SET[ -]?OUT|WALL SET[ -]?OUT|WALL TYPE|REFLECTED CEILING|"
+    r"FLOOR FINISHES|FIRE RATING|HYDRAULIC|SECTION|ELEVATIONS?|DETAILS?|SCHEDULE|"
+    r"GENERAL NOTES|COVER SHEET|GRID SET[ -]?OUT|FURNITURE MOVEMENT)\b",
+    re.I,
+)
+
+
+
+def is_secondary_plan(page):
+    """Identify drawing types that typically repeat annotations from floor plans."""
+    return bool(SECONDARY_PLAN.search(page["file_name"].replace("_", " ")))
+
 
 def revision_groups(pages):
     """Group comparable versions by drawing scope, keeping unknown scopes separate."""

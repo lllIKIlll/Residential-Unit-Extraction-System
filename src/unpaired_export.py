@@ -4,19 +4,14 @@ import re
 from collections import defaultdict
 
 from .floor_detector import plan_title_floor
+from .floor_review import is_secondary_plan
 
 UNIT_NUMBER = re.compile(r"[A-Z0-9]+(?:[./-][A-Z0-9]+)*", re.I)
-SECONDARY_PLAN = re.compile(
-    r"\b(?:CONCRETE SET[ -]?OUT|WALL SET[ -]?OUT|WALL TYPE|REFLECTED CEILING|"
-    r"FLOOR FINISHES|FIRE RATING|HYDRAULIC|SECTION|ELEVATIONS?|DETAILS?|SCHEDULE|"
-    r"GENERAL NOTES|COVER SHEET|GRID SET[ -]?OUT)\b",
-    re.I,
-)
 
 
 def unit_scope(page, number):
     """Use full plan titles, excluding unnamed/conflicting and secondary views."""
-    if SECONDARY_PLAN.search(page["file_name"]) or not (
+    if is_secondary_plan(page) or not (
         UNIT_NUMBER.fullmatch(number) and any(ch.isdigit() for ch in number)
     ):
         return None

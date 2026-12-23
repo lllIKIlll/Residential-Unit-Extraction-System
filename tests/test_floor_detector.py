@@ -229,3 +229,36 @@ def test_split_general_arrangement_plan_titles(settings):
         loc = detect(lines, Path("Drawing.pdf"), settings)
         assert (loc.floor, loc.source) == (floor, "PDF_TITLE")
         assert loc.evidence["lines"]["1:0"]["text"].endswith("GENERAL ARRANGEMENT PLAN")
+
+
+def test_auxiliary_annotations_merge_only_into_an_unambiguous_floor_plan():
+    from src.pair_export import Pair, rows
+
+    def page(pid, name, floor=None, building=None, number=1, title=None):
+        evidence = {"lines": {"1:0": {"text": title, "floors": [floor]}}} if title else {}
+        return dict(page_id=pid, file_name=name, page_number=number, floor_id=floor,
+                    building_id=building, floor_confidence=90 if floor else None,
+                    floor_evidence=evidence, non_plan_title=False, review_reasons=[])
+
+    pages = [
+        page(1, "GA.pdf", "3", "A", title="LEVEL 3 - GENERAL ARRANGEMENT PLAN"),
+        page(2, "A4201_ELEVATIONS_01.pdf"),
+        page(3, "Furniture Movement Plans.pdf", number=3),
+        page(4, "Furniture Movement Plans.pdf", number=4),
+        page(5, "B Elevation.pdf", "3", "B"),
+    ]
+    pairs = [
+        Pair(1, "3.04", "STUDIO APT. 1", "待核"),
+        Pair(2, "3.04", "STUDIO APT. 1", "待核"),
+        Pair(3, "3.04", "STUDIO APT. 1", "待核"),
+        Pair(4, "3.04", "STUDIO APT. 2", "待核"),
+        Pair(5, "3.04", "STUDIO APT. 1", "待核"),
+    ]
+    result = list(rows(pairs, pages))
+    assert [pair.page_id for pair, _, _ in result] == [1, 4, 5]
+    assert "A4201_ELEVATIONS_01.pdf 第 1 页" in result[0][2]
+    assert "Furniture Movement Plans.pdf 第 3 页" in result[0][2]
+
+    pages.append(page(6, "B GA.pdf", "3", "B", title="LEVEL 3 FLOOR PLAN"))
+    pairs.append(Pair(6, "3.04", "STUDIO APT. 1", "待核"))
+    assert [pair.page_id for pair, _, _ in rows(pairs, pages)] == [1, 2, 3, 4, 6]

@@ -4,8 +4,9 @@ import re
 from collections import defaultdict
 from dataclasses import dataclass, replace
 
-from .floor_review import revision_groups, revision_keys
+from .floor_review import is_secondary_plan, revision_groups, revision_keys
 from .room_number import covered_numbers
+from .unpaired_export import unit_scope
 
 
 TYPICAL_NUMBER = re.compile(r"(?P<floor>\d+)\.(?P<suffix>\d+[A-Z]?)", re.I)
@@ -102,6 +103,47 @@ def _merge_repeated_pages(pairs, by_page):
             yield chosen
 
 
+def _merge_secondary_drawings(pairs, by_page):
+    """Attach matching annotations from auxiliary sheets to a unique floor-plan pair."""
+    pairs = list(pairs)
+    primary = defaultdict(list)
+    auxiliary_sources = defaultdict(set)
+    merged = set()
+    for pair in pairs:
+        page = by_page[pair.page_id]
+        scope = unit_scope(page, pair.number)
+        if scope and page.get("floor_confidence") is not None:
+            building, floor, number = scope
+            primary[number, pair.family.casefold()].append((pair, building, floor))
+
+    for pair in pairs:
+        page = by_page[pair.page_id]
+        if not is_secondary_plan(page) or page["floor_evidence"].get("members"):
+            continue
+        floor = page["floor_id"] if page.get("floor_confidence") is not None else None
+        if floor is None and page["floor_id"] is None:
+            tag = TYPICAL_NUMBER.fullmatch(pair.number)
+            floor = str(int(tag["floor"])) if tag else None
+        building = page["building_id"]
+        same_pair = primary[pair.number.casefold(), pair.family.casefold()]
+        matches = [
+            candidate for candidate, other_building, other_floor in same_pair
+            if floor == other_floor and (building is None or building == other_building)
+            and by_page[candidate.page_id]["file_name"] != page["file_name"]
+        ]
+        if len(matches) == 1:
+            auxiliary_sources[matches[0]].add((page["file_name"], page["page_number"]))
+            merged.add(pair)
+
+    for pair in pairs:
+        if pair in merged:
+            continue
+        if sources := auxiliary_sources.get(pair):
+            refs = "、".join(f"{name} 第 {page} 页" for name, page in sorted(sources))
+            pair = replace(pair, status=f"{pair.status}；已合并辅助图重复标注，见 {refs}")
+        yield pair
+
+
 def rows(pairs, pages, registered=(), registered_sources=()):
     """Return observed and derived review rows without changing the register."""
     by_page = {page["page_id"]: page for page in pages}
@@ -121,6 +163,7 @@ def rows(pairs, pages, registered=(), registered_sources=()):
     registered = set(registered)
     per_page = defaultdict(list)
     unique = _deduplicate(pairs, pages, registered_sources)
+    unique = _merge_secondary_drawings(unique, by_page)
     for pair in _merge_repeated_pages(unique, by_page):
         per_page[pair.page_id].append(pair)
     for pid, group in per_page.items():
