@@ -7,12 +7,13 @@ from shapely import STRtree
 from shapely.geometry import LineString, Point
 
 from .database_manager import encode
+from .room_number import ROOM_TAG
 
 
 def _family(candidate):
     return candidate.kind == "UNIT_TYPE" or (
         "UNIT_TYPE" in candidate.categories
-        and bool(candidate.categories.intersection({"ROOM_DESCRIPTOR", "DWELLING_TYPE_WORD"}))
+        and bool(candidate.categories.intersection({"ROOM_DESCRIPTOR", "DWELLING_TYPE_WORD", "ROOM_FEATURE"}))
     )
 
 
@@ -31,6 +32,10 @@ def _label_group(number, family, source_neighbor, descriptor):
                    and abs(number.obj.line - family.obj.line) == 1)
     if family.kind == "UNIT_TYPE":
         return consecutive and (number.explicit or source_neighbor)
+    if ROOM_TAG.fullmatch(number.value) and consecutive and descriptor:
+        return True
+    if "ROOM_FEATURE" in family.categories:
+        return False
     return bool(descriptor and re.fullmatch(
         r"(?:[A-Z]{1,3}\d*[-/])?[A-Z]{0,3}\d+(?:[./-]\d+)?[A-Z]?",
         number.value, re.I,
@@ -49,18 +54,36 @@ def _label_separator(segment, number):
 
 
 def save_pairs(db, page_id, entries, assignment, regions, walls, cfg):
-    types = [(i, c) for i, c in entries if _family(c)]
+    guest_types = {
+        c.ids[0]: (i, c) for i, c in entries if c.hints.get("guest_room_number_text_id")
+    }
+    for i, c in entries:
+        tag = c.hints.get("guest_room_tag")
+        family = guest_types.get(tag["type_text_id"]) if tag else None
+        if not family or "LEGEND" in c.categories or "LEGEND" in family[1].categories:
+            continue
+        j, family_label = family
+        evidence = {
+            "guest_room_tag": tag,
+            "source_neighbor": True,
+            "distance_pt": round(Point(*c.center).distance(Point(*family_label.center)), 3),
+            "manual_review_reasons": ["按 GUEST ROOM 三行原文配对"],
+        }
+        db.execute("INSERT INTO spatial_pairs VALUES (?,?,?,?,?)",
+                   (page_id, i, j, "MANUAL_REVIEW", encode(evidence)))
+
+    types = [(i, c) for i, c in entries
+             if _family(c) and not c.hints.get("guest_room_number_text_id")]
     type_index = STRtree([Point(*c.center) for _, c in types])
     wall_index = STRtree(walls)
     boundaries = {r.key: r.state for r in regions}
     ids = [
         (i, c)
         for i, c in entries
-        if c.kind == "UNIT_ID"
-        or (
+        if not c.hints.get("ffe_room_tag_required") and (c.kind == "UNIT_ID" or (
             "UNIT_ID" in c.categories and not _family(c)
             and (c.hints.get("neighbors") or c.hints.get("residential_context"))
-        )
+        ))
     ]
     occurrences = Counter(c.value.casefold() for _, c in ids)
     by_region = defaultdict(set)
@@ -73,7 +96,7 @@ def save_pairs(db, page_id, entries, assignment, regions, walls, cfg):
     for i, number in ids:
         neighbors = {text for n in number.hints.get("neighbors", []) for text in n["ids"]}
         descriptors = {text for n in number.hints.get("residential_context", [])
-                       if n["kind"] in ("ROOM_DESCRIPTOR", "DWELLING_TYPE_WORD") for text in n["ids"]}
+                       if n["kind"] in ("ROOM_DESCRIPTOR", "DWELLING_TYPE_WORD", "ROOM_FEATURE") for text in n["ids"]}
         nearby_types = type_index.query(
             Point(*number.center), predicate="dwithin", distance=cfg["link_distance_pt"]
         )
@@ -101,7 +124,17 @@ def save_pairs(db, page_id, entries, assignment, regions, walls, cfg):
                 and "ROOM_DESCRIPTOR" in family.categories
                 and _label_separator(crossings[0], number)
             )
-            if (crossings and not evidence["label_separator"]) or evidence["different_regions"]:
+            dim = number.hints.get("dimension", {})
+            dimension_chain = (
+                not number.explicit and number.value.isdecimal()
+                and dim.get("marks", 0) >= 2 and not dim.get("ambiguous_line", True)
+                and bool(dim.get("aligned_text_ids")) and not evidence["same_block"]
+                and not evidence["label_group"]
+            )
+            if dimension_chain and not crossings and not evidence["different_regions"]:
+                evidence["dimension_chain"] = True
+                decision = "UNRESOLVED"
+            elif (crossings and not evidence["label_separator"]) or evidence["different_regions"]:
                 decision = "BLOCKED"
             elif (
                 family.kind == "UNIT_TYPE"

@@ -21,6 +21,10 @@ MULTI = re.compile(
     r"(?<!\d)\d+\s*(?:/F|楼|层)?\s*(?:[-–—~至、,&/]|TO|AND)\s*(?:LEVEL\s*)?\d+"
 )
 HEADER = re.compile(r"FLOOR\s*PLAN|平面图|\b(?:LEGEND|SCALE|REVISION|DRAWING NO|SHEET NO|DETAIL|TITLE)\b|图例|比例尺|图号|详图")
+ADDRESS_LEVEL = re.compile(
+    r"^LEVEL\s*\d+\s*,\s*\d+\s+.+?\b(?:STREET|ROAD|PLACE|AVENUE|"
+    r"PARADE|LANE|P\.?\s*O\.?\s+BOX)\b"
+)
 NON_TITLE = re.compile(r"\b(?:UNIT|TYPE|DIM|DOOR|WINDOW|STAIR|CORRIDOR|DETAIL|LEGEND|DRAWING NO|SHEET NO|SEE|REFER TO)\b|详图|图例|参见|图号")
 
 
@@ -38,6 +42,22 @@ SCOPE_TITLE = re.compile(
 SPECIAL = {"ROOF PLAN": "ROOF", "ROOF FLOOR PLAN": "ROOF", "屋顶平面图": "ROOF",
            "LOWER GROUND FLOOR PLAN": "LG", "UPPER GROUND FLOOR PLAN": "UG",
            "MEZZANINE PLAN": "M", "MEZZANINE FLOOR PLAN": "M", "G/F FLOOR PLAN": "G"}
+
+
+FFE_PLAN = re.compile(
+    r"FFE (?:FLOOR )?PLAN\s*[-–—]\s*(?P<level>BL|GL|L\s*\d{1,3})"
+    r"(?:\s*[-–—]\s*(?:(?:OVERALL|(?:PART )?ZONE [A-Z0-9]+))?)?", re.I
+)
+
+
+def ffe_level(text):
+    """Read floor codes only in standalone furniture plan titles."""
+    match = FFE_PLAN.fullmatch(normalize(text))
+    if not match:
+        return None
+    token = match["level"].upper()
+    floor = {"BL": "B", "GL": "G"}.get(token)
+    return (floor, token) if floor else (str(int(token[1:])), token[0] + str(int(token[1:])))
 
 
 def _scope(title: str) -> tuple[str | None, list[int]]:
@@ -82,6 +102,10 @@ def _parse(text: str, settings: Settings, filename: bool = False) -> dict:
     if filename:
         upper = re.sub(r"(?<=\d)\s*-\s*(?=\d)", "-", upper)
         upper = re.sub(r"(?<!\d)-|-(?!\d)", " ", upper)
+    if not filename and ADDRESS_LEVEL.search(upper):
+        return dict(text=text, floors=[], buildings=[], multi=False, header=False,
+                    coverage=None, members=[], unconfirmed_building_terms=[],
+                    address_floor_reference=True)
     # General nouns after BUILDING / TOWER are not reliable identifiers.
     # Preserve names and multi-letter codes for review rather than guessing.
     labels = {a or b for a, b in BUILDING.findall(upper)}
@@ -102,6 +126,10 @@ def _parse(text: str, settings: Settings, filename: bool = False) -> dict:
     remainder = BUILDING.sub("", FLOOR.sub("", upper)).strip(" :-/")
     explicit = filename or "FLOOR PLAN" in upper or "平面图" in upper or not remainder
     floors = sorted({_code(m) for m in matches}) if explicit and not NON_TITLE.search(upper) else []
+    furniture = ffe_level(text) if not filename else None
+    if furniture:
+        floors = [furniture[0]]
+        title = True
     scope_text = BUILDING.sub("", upper).strip()
     coverage, members = _scope(scope_text)
     basement = re.fullmatch(r"(?:BASEMENT\s*(?:LEVEL\s*)?|B)(\d{1,3})(?:\s*(?:/F|FLOOR PLAN|PLAN))?", scope_text)
@@ -114,7 +142,7 @@ def _parse(text: str, settings: Settings, filename: bool = False) -> dict:
         floors = [SPECIAL[scope_text]]
     return dict(text=text, floors=floors, buildings=buildings, multi=multi, header=title,
                 coverage=coverage, members=members,
-                unconfirmed_building_terms=ambiguous)
+                unconfirmed_building_terms=ambiguous, **({"ffe_floor_code": furniture[1]} if furniture else {}))
 
 
 def plan_title_floor(lines):
@@ -122,7 +150,7 @@ def plan_title_floor(lines):
     pattern = re.compile(r"(?:LEVEL\s+\d+\s+(?:FLOOR\s+)?PLAN|GROUND FLOOR PLAN)", re.I)
     return {
         floor for line in lines.values()
-        if pattern.fullmatch(normalize(line["text"]))
+        if line.get("ffe_floor_code") or pattern.fullmatch(normalize(line["text"]))
         for floor in line["floors"]
     }
 
@@ -151,8 +179,9 @@ def detect(lines: dict[str, str], path: Path, settings: Settings) -> Location:
                     info["unnumbered_basement"] = True
                 info["header"] = True
                 info["preceding_title"] = previous
-        if any(info[k] for k in ("floors", "buildings", "multi", "header",
-                                 "unconfirmed_building_terms")):
+        if (info.get("address_floor_reference")
+                or any(info[k] for k in ("floors", "buildings", "multi", "header",
+                                        "unconfirmed_building_terms"))):
             page[key] = info
     name = _parse(path.stem, settings, True)
     evidence = {"lines": page, "filename": name}
@@ -161,6 +190,21 @@ def detect(lines: dict[str, str], path: Path, settings: Settings) -> Location:
         issues.append("楼栋前缀后为多字母词，保留原文待复核")
     floors = {f for info in page.values() for f in info["floors"]}
     plan_floors = plan_title_floor(page)
+    if (not plan_floors and any(v.get("address_floor_reference") for v in page.values())
+            and any(re.fullmatch(r"KEY PLAN\s*:?", normalize(text), re.I) for text in lines.values())):
+        locator_floors = {
+            f for info in page.values()
+            if re.fullmatch(r"LEVEL\s*\d+", normalize(info["text"]), re.I)
+            for f in info["floors"]
+        }
+        other_floors = {
+            f for info in page.values()
+            if not re.fullmatch(r"LEVEL\s*\d+", normalize(info["text"]), re.I)
+            for f in info["floors"]
+        }
+        if locator_floors:
+            evidence["locator_floor_mentions"] = sorted(locator_floors)
+            floors = other_floors
     if len(plan_floors) == 1 and floors - plan_floors:
         evidence["secondary_floor_mentions"] = sorted(floors - plan_floors)
         floors = plan_floors

@@ -233,7 +233,16 @@ class Batch:
                             items = list(zip((r[0] for r in ids), objects, strict=True))
                             coverage = check.metrics.get("image_coverage", 0) if self.analyze else 0
                             assessment = replace(check, status=Status.USABLE) if coverage > 0.4 else check
-                            candidates = candidate_detector.detect(items, assessment, self.rules)
+                            guest_floors = {
+                                entry["ffe_floor_code"] for entry in location.evidence.get("lines", {}).values()
+                                if entry.get("ffe_floor_code") and entry["floors"] == [location.floor]
+                            }
+                            guest_floor = next(iter(guest_floors)) if (
+                                len(guest_floors) == 1 and location.confidence is not None
+                            ) else None
+                            candidates = candidate_detector.detect(
+                                items, assessment, self.rules, guest_floor=guest_floor
+                            )
                             if self.analyze and candidates and coverage <= 0.4:
                                 noise_filter.apply(candidates, self.rules)
                                 scale = dimension_analyzer.analyze(

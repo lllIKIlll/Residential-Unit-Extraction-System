@@ -5,6 +5,8 @@ from collections import defaultdict
 from dataclasses import dataclass, replace
 
 from .floor_review import revision_groups, revision_keys
+from .room_number import covered_numbers
+
 
 TYPICAL_NUMBER = re.compile(r"(?P<floor>\d+)\.(?P<suffix>\d+[A-Z]?)", re.I)
 
@@ -110,6 +112,12 @@ def rows(pairs, pages, registered=(), registered_sources=()):
             direct[str(page["floor_id"])].add(page["building_id"])
         for member in page["floor_evidence"].get("members", []):
             ranges[str(member)].append(page)
+    def has_other_plan(target, pid, building):
+        if any(b is None or building is None or b == building for b in direct[target]):
+            return True
+        return any(p["page_id"] != pid and (building is None or p["building_id"] in (None, building))
+                   for p in ranges[target])
+
     registered = set(registered)
     per_page = defaultdict(list)
     unique = _deduplicate(pairs, pages, registered_sources)
@@ -131,17 +139,23 @@ def rows(pairs, pages, registered=(), registered_sources=()):
         )
         literal_floor = str(members[0]) if template else floor
         for pair in group:
+            scoped = covered_numbers(pair.number, members)
+            if (scoped and evidence.get("coverage_source") == "PDF_TITLE"
+                    and not any("冲突" in reason for reason in page["review_reasons"])):
+                for member, number in scoped:
+                    target = str(member)
+                    if has_other_plan(target, pid, building):
+                        continue
+                    if (building, target, number.casefold()) not in registered:
+                        yield pair, number, f'典型层展开待核：{evidence["coverage"]} 层，原图 {pair.number}；{pair.status}'
+                continue
             if (building, literal_floor, pair.number.casefold()) not in registered:
                 yield pair, pair.number, pair.status
         if not template:
             continue
         for member in members[1:]:
             target = str(member)
-            if any(other is None or building is None or other == building for other in direct[target]):
-                continue
-            if any(other["page_id"] != pid and (
-                building is None or other["building_id"] in (None, building)
-            ) for other in ranges[target]):
+            if has_other_plan(target, pid, building):
                 continue
             for pair, label in zip(group, labels, strict=True):
                 number = f'{target.zfill(len(label["floor"]))}.{label["suffix"]}'

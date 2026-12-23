@@ -374,3 +374,52 @@ def test_match_reports_explicit_units_without_inventing_family(tmp_path):
         assert row[:2] == ("601", None)
         assert "房型待核" in row[2] and "Combined GA.pdf" in row[2]
         assert "REFLECTED CEILING PLAN.pdf" not in row[2]
+
+
+def test_discontinuous_floor_room_tags_and_shared_space(tmp_path):
+    pdf = tmp_path / "Typical plan.pdf"
+    with fitz.open() as doc:
+        page = doc.new_page()
+        page.draw_rect((50, 100, 490, 440), width=1)
+        page.insert_text((70, 60), "LEVEL 3-4, 7", fontsize=12)
+        for y, family, label in [(160, "TWIN SHARE", "3-7.01"), (260, "ENSUITE", "3,7.02"),
+                                 (360, "CORRIDOR", "3-7.03")]:
+            page.insert_textbox((120, y, 320, y + 45), f"{family}\n{label}",
+                                fontsize=10, align=1, lineheight=1.0)
+        doc.save(pdf)
+    assert main(["match", "--input", str(pdf), "--db", str(tmp_path / "db.sqlite"),
+                 "--output", str(tmp_path), "--logs", str(tmp_path / "logs")]) == 0
+    with closing(load_workbook(next((tmp_path / "excel").glob("*简易版.xlsx")), read_only=True)) as book:
+        rows = list(book.active.values)[1:]
+    assert sorted((n, t) for n, t, _ in rows) == [
+        ("3.01", "TWIN SHARE"), ("3.02", "ENSUITE"), ("4.01", "TWIN SHARE"),
+        ("7.01", "TWIN SHARE"), ("7.02", "ENSUITE"),
+    ]
+    assert all("原图" in note for _, _, note in rows)
+
+
+def test_ffe_body_title_pairs_native_guest_room_stack(tmp_path):
+    pdf = tmp_path / "Furniture package.pdf"
+    with fitz.open() as doc:
+        for zone in ("A", "B"):
+            page = doc.new_page()
+            page.draw_rect((50, 100, 490, 440), width=1)
+            page.insert_text((150, 370), f"FFE PLAN - L1 - PART ZONE {zone}", fontsize=10)
+            for y, lines in [
+                (160, ["GUEST ROOM", "L1.C.02", '"TYPE A3"']),
+                (230, ["BATH", "L1.C.03", '"TYPE 3"']),
+                (300, ["GUEST ROOM", "GL.C.04", '"TYPE A"']),
+            ]:
+                for index, label in enumerate(lines):
+                    x = 220 - fitz.get_text_length(label, fontsize=10) / 2
+                    page.insert_text((x, y + 12 * index), label, fontsize=10)
+        doc.save(pdf)
+    db_path = tmp_path / "db.sqlite"
+    assert main(["match", "--input", str(pdf), "--db", str(db_path),
+                 "--output", str(tmp_path), "--logs", str(tmp_path / "logs")]) == 0
+    with closing(connect(db_path)) as db:
+        assert [r[0] for r in db.execute("SELECT floor_id FROM pdf_pages")] == ["1", "1"]
+    with closing(load_workbook(next((tmp_path / "excel").glob("*简易版.xlsx")), read_only=True)) as book:
+        (row,) = list(book.active.values)[1:]
+    assert row[:2] == ("L1.C.02", "TYPE A3")
+    assert "人工审核" in row[2] and "第 1、2 页" in row[2]

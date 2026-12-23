@@ -202,3 +202,21 @@ def test_complete_plan_title_takes_precedence_over_bare_level_reference(settings
     assert location.evidence["secondary_floor_mentions"] == ["7"]
     lines["2:0"] = "LEVEL 7 PLAN"
     assert detect(lines, Path("Combined GA.pdf"), settings).floor is None
+
+
+def test_ffe_plan_title_in_drawing_body_and_conflicting_sheets(settings):
+    lines = {"1:0": "FFE PLAN - L1 - PART ZONE C", "2:0": "LEVEL 2",
+             "4:0": "Level 2, 14 Example Place, Adelaide 5000 PO Box 3029"}
+    loc = detect(lines, Path("package.pdf"), settings)
+    assert (loc.floor, loc.source) == ("1", "PDF_TITLE")
+    assert loc.evidence["lines"]["1:0"]["ffe_floor_code"] == "L1"
+    assert loc.evidence["secondary_floor_mentions"] == ["2"]
+    assert loc.evidence["lines"]["4:0"]["address_floor_reference"]
+    loc = detect({key: val for key, val in lines.items() if key != "1:0"}
+                 | {"5:0": "KEY PLAN:"}, Path("package.pdf"), settings)
+    assert loc.floor is None and loc.evidence["locator_floor_mentions"] == ["2"]
+    lines["3:0"] = "FFE PLAN - GL - OVERALL"
+    assert detect(lines, Path("package.pdf"), settings).floor is None
+    assert detect({"1:0": "WD2523 – FFE FLOOR PLAN – L1 – PART ZONE C"},
+                  Path("package.pdf"), settings).floor is None
+    assert detect({"1:0": "FFE FLOOR PLAN -BL -"}, Path("package.pdf"), settings).floor == "B"

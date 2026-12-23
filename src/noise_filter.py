@@ -4,7 +4,7 @@ import math
 import re
 from collections import defaultdict
 
-from .candidate_detector import Candidate, grid_cell, nearby
+from .candidate_detector import AREA_LABEL, Candidate, grid_cell, nearby
 from .text_extractor import normalize
 
 # Only whole, qualified annotations can be excluded by semantic evidence.
@@ -91,6 +91,10 @@ def _semantic(c: Candidate) -> None:
     if LEGEND.search(text):
         c.categories.add("LEGEND")
         c.negative.append("原文含图例或示例词")
+    if AREA_LABEL.fullmatch(c.label):
+        c.hints["qualified_noise"] = "AREA"
+        _exclude(c, "AREA", "面积数值与明确单位组成同一标注")
+        return
     for tag, pattern, reason in RULES:
         if pattern.fullmatch(text):
             c.hints["qualified_noise"] = tag
@@ -185,7 +189,7 @@ ADDRESS = re.compile(r"^NO\.\s*\d|\b(?:STREET|PARADE|AVENUE|LANE)$|\bCAR\s*PARK\
 ORDINARY_LABEL = re.compile(
     r"(?:TOILETS?|MUSIC|KITCHEN|BATHROOM|LAUNDRY|BALCONY|STORE|STORAGE|LOBBY|"
     r"ENTRY|OFFICE|GARDEN|TERRACE|PLANT|LIFTS?|VOID|ROOF|BEDROOM|LIVING|DINING|"
-    r"STUDY|GROUND|BASEMENT|DATE|COPYRIGHT|OPTIONAL|10\s+LONDON)", re.I
+    r"STUDY|GROUND|BASEMENT|DATE|COPYRIGHT|OPTIONAL|SCHEDULED|10\s+LONDON)", re.I
 )
 
 

@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Iterable, Iterator, TypeVar
 
 from .models import Assessment, Status, TextObject
+from .room_number import ROOM_TAG
 from .text_extractor import normalize
 
 
@@ -160,8 +161,13 @@ def _prefixes(rules: dict) -> tuple[re.Pattern, dict]:
     return re.compile(r"(?<![A-Za-z0-9])(" + choices + r")(?![A-Za-z])", re.I), mapping
 
 
+FFE_ROOM_NUMBER = re.compile(r"(?P<floor>BL|GL|L\d{1,3})\.[A-Z0-9]+\.\d+[A-Z]?", re.I)
+QUOTED_TYPE = re.compile(r'["“](TYPE [A-Z0-9]+)["”]', re.I)
+
+
 def _pieces(
-    items: list[tuple[int, TextObject]], pattern: re.Pattern, mapping: dict, rules: dict
+    items: list[tuple[int, TextObject]], pattern: re.Pattern, mapping: dict, rules: dict,
+    guest_types: set[int],
 ) -> list[Part]:
     """Split multiple inline semantic labels without inventing source glyphs."""
     pieces = []
@@ -172,6 +178,9 @@ def _pieces(
         for c in obj.characters:
             offsets.append(offsets[-1] + len(c["c"]))
         cuts = {0, len(obj.characters)}
+        if tid in guest_types:
+            pieces.append(Part(tid, obj, 0, len(obj.characters)))
+            continue
         for match in pattern.finditer(obj.raw):
             if match.start() in offsets and obj.raw[match.end() :].strip():
                 cuts.add(offsets.index(match.start()))
@@ -215,6 +224,36 @@ def _project(a: tuple, b: tuple, direction: tuple) -> tuple[float, float]:
 def _advance(char: dict, direction: tuple) -> float:
     box = char["bbox"]
     return max(_project(char["origin"], (x, y), direction)[0] for x in box[::2] for y in box[1::2])
+
+
+AREA_LABEL = re.compile(
+    r"(?:A\s*[:=]\s*|(?:AREA|GFA|INT(?:ERNAL)?|EXT(?:ERNAL)?|面积)\s*[:=]?\s*)?"
+    r"[+-]?\d+(?:[.,]\d+)*\s*(?:M\s*\^?\s*2|SQ\.?\s*M|平方米|FT\s*2|SF)", re.I
+)
+
+
+def _join_area_lines(parts: list[Part], rules: dict) -> tuple[list[tuple[list[Part], str]], list[Part]]:
+    """Keep a native area line intact when its exponent uses a separate span."""
+    lines = defaultdict(list)
+    for part in parts:
+        lines[part.obj.block, part.obj.line].append(part)
+    areas = []
+    area_lines = set()
+    for key, line in lines.items():
+        label = normalize(" ".join(part.raw for part in line))
+        if not AREA_LABEL.fullmatch(label):
+            continue
+        for left, right in zip(line, line[1:]):
+            char = left.chars[-1]
+            direction = left.obj.direction
+            along, off = _project(char["origin"], right.chars[0]["origin"], direction)
+            gap = along - _advance(char, direction)
+            if gap > left.obj.size * rules["join_gap_em"] or off > left.obj.size:
+                break
+        else:
+            areas.append((line, label))
+            area_lines.add(key)
+    return areas, [p for p in parts if (p.obj.block, p.obj.line) not in area_lines]
 
 
 def _join(parts: list[Part], mapping: dict, rules: dict) -> Iterator[tuple[list[Part], str]]:
@@ -279,12 +318,12 @@ def _join(parts: list[Part], mapping: dict, rules: dict) -> Iterator[tuple[list[
             yield [part], normalize(part.raw)
 
 
-BEDROOM_TYPE = re.compile(r"\d+\s*(?:BED|BR|BEDROOMS?|室|房)", re.I)
+BEDROOM_TYPE = re.compile(r"\d+\s*(?:BED|BR|BEDROOMS?|室|房)(?: (?:NORTH|SOUTH|EAST|WEST))?", re.I)
 DWELLING_TYPE = re.compile(
-    r"PENTHH?OUSE|SUB[ -]?PENTHOUSE|STUDIO|DUPLEX|TRIPLEX|LOFT|MAISONETTE|"
+    r"TWIN SHARE|PENTHH?OUSE|SUB[ -]?PENTHOUSE|STUDIO|DUPLEX|TRIPLEX|LOFT|MAISONETTE|"
     r"开间|复式|跃层|顶层公寓", re.I
 )
-ROOM_FEATURE = re.compile(r"EN[ -]?SUITE", re.I)
+ROOM_FEATURE = re.compile(r"DDA|EN[ -]?SUITE", re.I)
 
 
 def _classify(
@@ -303,7 +342,9 @@ def _classify(
     )
     kind = "UNKNOWN"
     tags = {"UNKNOWN"}
-    if m and value and any(c.isalnum() for c in value):
+    if AREA_LABEL.fullmatch(label):
+        value, tags = label, {"AREA"}
+    elif m and value and any(c.isalnum() for c in value):
         kind = mapping[m[1].upper()]
         tags = {kind}
     elif BEDROOM_TYPE.fullmatch(label):
@@ -334,28 +375,70 @@ def _classify(
     else:
         candidate.positive.append("开放格式标注，类别待定")
     if len(parts) > 1:
-        candidate.positive.append("多对象同向、同基线、间距符合规则")
+        candidate.positive.append(
+            "同一原生文字行的面积片段" if "AREA" in tags else "多对象同向、同基线、间距符合规则"
+        )
     if value.isdecimal() and not candidate.explicit:
         candidate.negative.append("裸数字禁止自动确认")
     return candidate
 
 
-def detect(items: list[tuple[int, TextObject]], check: Assessment, rules: dict) -> list[Candidate]:
+
+def _guest_tags(items, floor_code, rules):
+    """Tie each native guest room tag to its own printed number and type."""
+    tags = {}
+    for (heading_id, heading), (number_id, number), (type_id, family) in zip(
+        items, items[1:], items[2:]
+    ):
+        number_match = FFE_ROOM_NUMBER.fullmatch(number.normalized)
+        if not (heading.normalized.upper() == "GUEST ROOM" and heading.visible
+                and number.visible and family.visible and number_match
+                and number_match["floor"].upper() == floor_code
+                and QUOTED_TYPE.fullmatch(family.normalized)):
+            continue
+        x, y = heading.direction
+        centers = [tuple((obj.bbox[i] + obj.bbox[i + 2]) / 2 for i in (0, 1))
+                   for obj in (heading, number, family)]
+        em = min(obj.size for obj in (heading, number, family))
+        aligned = all(
+            x * obj.direction[0] + y * obj.direction[1] >= math.cos(math.radians(rules["join_angle_deg"]))
+            and abs(dx * x + dy * y) <= em
+            and 0.4 * em <= dy * x - dx * y <= 1.8 * em
+            for obj, (dx, dy) in zip(
+                (number, family),
+                ((b[0] - a[0], b[1] - a[1]) for a, b in zip(centers, centers[1:])),
+            )
+        )
+        if aligned:
+            tags[number_id] = {"heading_id": heading_id, "type_text_id": type_id}
+    return tags
+
+
+
+def detect(items: list[tuple[int, TextObject]], check: Assessment, rules: dict, *,
+           guest_floor: str | None = None) -> list[Candidate]:
     """Infer page-relative annotation patterns, retaining competing categories."""
     if check.status not in (Status.USABLE, Status.REVIEW):
         return []
     pattern, mapping = _prefixes(rules)
+    guest_tags = _guest_tags(items, guest_floor, rules) if guest_floor else {}
+    guest_types = {tag["type_text_id"]: number_id for number_id, tag in guest_tags.items()}
+    area_lines, parts = _join_area_lines(
+        _pieces(items, pattern, mapping, rules, set(guest_types)), rules
+    )
+    families = [part for part in parts if part.text_id in guest_types]
+    parts = [part for part in parts if part.text_id not in guest_types]
     out = [
         _classify(group, label, pattern, mapping, rules)
-        for group, label in _join(_pieces(items, pattern, mapping, rules), mapping, rules)
+        for group, label in [*_join(parts, mapping, rules), *area_lines]
     ]
+    out.extend(_classify([part], QUOTED_TYPE.fullmatch(normalize(part.raw))[1], pattern, mapping, rules)
+               for part in families)
+    out.sort(key=lambda c: (c.parts[0].text_id, c.parts[0].start))
     step = rules["grid_pt"]
     grid = defaultdict(list)
     for i, c in enumerate(out):
         grid[grid_cell(c.center, step)].append(i)
-    for c in out:
-        if re.fullmatch(r"\d+(?:[.,]\d+)?\s*(?:m2|sqm|平方米)", c.label, re.I):
-            c.categories.add("AREA")
     styles = Counter(c.style for c in out)
     layouts = Counter()
     for c in out:
@@ -371,6 +454,11 @@ def detect(items: list[tuple[int, TextObject]], check: Assessment, rules: dict) 
             if other is c:
                 continue
             descriptor = other.categories.intersection({"ROOM_DESCRIPTOR", "DWELLING_TYPE_WORD", "AREA"})
+            # ENSUITE and DDA can also describe fittings or internal spaces.
+            # Require a native two-line room tag before treating either as a type.
+            if ("ROOM_FEATURE" in other.categories and ROOM_TAG.fullmatch(c.value)
+                    and c.obj.block == other.obj.block and c.obj.line == other.obj.line + 1):
+                descriptor = {"ROOM_FEATURE"}
             if not descriptor and (not other.explicit or other.kind == c.kind):
                 continue
             delta, off = _project(c.center, other.center, c.obj.direction)
@@ -404,6 +492,13 @@ def detect(items: list[tuple[int, TextObject]], check: Assessment, rules: dict) 
                 )
             )
     for c in out:
+        source = c.parts[0].text_id
+        if guest_tags and FFE_ROOM_NUMBER.fullmatch(c.value):
+            c.hints["ffe_room_tag_required"] = True
+        if len(c.parts) == 1 and source in guest_tags:
+            c.hints["guest_room_tag"] = guest_tags[source]
+        if len(c.parts) == 1 and source in guest_types:
+            c.hints["guest_room_number_text_id"] = guest_types[source]
         neighbors = c.hints.get("neighbors", [])
         for n in neighbors:
             count = layouts[n.pop("signature")]

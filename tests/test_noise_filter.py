@@ -183,3 +183,20 @@ def test_length_and_added_vocabulary():
     assert by_label["DWELLING N-301"].kind == "UNIT_ID"
     assert by_label["UNIT TYPE C1"].kind == "UNIT_TYPE"
     assert "DWELLING_TYPE_WORD" in by_label["SUB PENTHOUSE"].categories
+
+
+@pytest.mark.parametrize("text", ["A: 23,73 m", "23.73 m", "AREA: 23.73 m"])
+def test_area_with_separate_superscript_excludes_number_and_unit(text):
+    cfg = rules_from(Path(__file__).parents[1] / "config/recognition_rules.json")
+    with fitz.open() as doc:
+        page = doc.new_page()
+        page.insert_text((50, 80), "TYPE 1", fontsize=10)
+        page.insert_text((50, 100), text, fontsize=10)
+        page.insert_text((50 + fitz.get_text_length(text, fontsize=10), 97), "2", fontsize=6)
+        page.insert_text((50, 120), "RM 07", fontsize=10)
+        cs = detect(list(enumerate(extract(page), 1)), Assessment(Status.USABLE, [], {}), cfg)
+        apply(cs, cfg)
+    (area,) = [c for c in cs if "AREA" in c.categories]
+    assert area.status == "EXCLUDED"
+    assert [part.raw for part in area.parts] == [text, "2"]
+    assert {c.label for c in cs if c.status == "REVIEW"} == {"TYPE 1", "RM 07"}
