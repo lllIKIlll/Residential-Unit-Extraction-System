@@ -6,6 +6,7 @@ from collections import Counter, defaultdict
 from shapely import STRtree
 from shapely.geometry import LineString, Point
 
+from .candidate_detector import NUMBERED_DWELLING_TYPE
 from .database_manager import encode
 from .room_number import ROOM_TAG
 
@@ -32,6 +33,8 @@ def _label_group(number, family, source_neighbor, descriptor):
                    and abs(number.obj.line - family.obj.line) == 1)
     if family.kind == "UNIT_TYPE":
         return consecutive and (number.explicit or source_neighbor)
+    if NUMBERED_DWELLING_TYPE.fullmatch(family.label):
+        return consecutive and descriptor and bool(ROOM_TAG.fullmatch(number.value))
     if ROOM_TAG.fullmatch(number.value) and consecutive and descriptor:
         return True
     if "ROOM_FEATURE" in family.categories:

@@ -423,3 +423,27 @@ def test_ffe_body_title_pairs_native_guest_room_stack(tmp_path):
         (row,) = list(book.active.values)[1:]
     assert row[:2] == ("L1.C.02", "TYPE A3")
     assert "人工审核" in row[2] and "第 1、2 页" in row[2]
+
+
+def test_numbered_studio_and_loft_labels_preserve_full_family(tmp_path):
+    pdf = tmp_path / "Arrangement.pdf"
+    with fitz.open() as doc:
+        page = doc.new_page()
+        page.draw_rect((50, 100, 490, 440), width=1)
+        page.insert_textbox((100, 55, 480, 95), "LEVEL 1 - GENERAL\nARRANGEMENT PLAN",
+                            fontsize=10)
+        for y, area, family, number in [
+            (160, "24.6 m²", "STUDIO APT. 2", "1.05"),
+            (260, "54.1 m²", "LOFT APT. 1", "1.06"),
+            (360, "16.5 m²", "RETAIL TENANCY 01", "1.07"),
+        ]:
+            page.insert_textbox((120, y, 320, y + 50), f"{area}\n{family}\n{number}",
+                                fontsize=10, align=1, lineheight=1.0)
+        doc.save(pdf)
+    assert main(["match", "--input", str(pdf), "--db", str(tmp_path / "db.sqlite"),
+                 "--output", str(tmp_path), "--logs", str(tmp_path / "logs")]) == 0
+    with closing(load_workbook(next((tmp_path / "excel").glob("*简易版.xlsx")), read_only=True)) as book:
+        rows = list(book.active.values)[1:]
+    assert [(n, t) for n, t, _ in rows] == [
+        ("1.05", "STUDIO APT. 2"), ("1.06", "LOFT APT. 1")
+    ]

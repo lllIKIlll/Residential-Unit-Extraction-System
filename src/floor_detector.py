@@ -44,6 +44,11 @@ SPECIAL = {"ROOF PLAN": "ROOF", "ROOF FLOOR PLAN": "ROOF", "屋顶平面图": "R
            "MEZZANINE PLAN": "M", "MEZZANINE FLOOR PLAN": "M", "G/F FLOOR PLAN": "G"}
 
 
+ARRANGEMENT_PLAN = re.compile(
+    r"LEVEL\s+(GROUND|\d{1,3})\s*[-–—:]?\s*GENERAL ARRANGEMENT PLAN", re.I
+)
+
+
 FFE_PLAN = re.compile(
     r"FFE (?:FLOOR )?PLAN\s*[-–—]\s*(?P<level>BL|GL|L\s*\d{1,3})"
     r"(?:\s*[-–—]\s*(?:(?:OVERALL|(?:PART )?ZONE [A-Z0-9]+))?)?", re.I
@@ -130,6 +135,10 @@ def _parse(text: str, settings: Settings, filename: bool = False) -> dict:
     if furniture:
         floors = [furniture[0]]
         title = True
+    arrangement = ARRANGEMENT_PLAN.fullmatch(normalize(text)) if not filename else None
+    if arrangement:
+        floors = ["G" if arrangement[1].upper() == "GROUND" else str(int(arrangement[1]))]
+        title = True
     scope_text = BUILDING.sub("", upper).strip()
     coverage, members = _scope(scope_text)
     basement = re.fullmatch(r"(?:BASEMENT\s*(?:LEVEL\s*)?|B)(\d{1,3})(?:\s*(?:/F|FLOOR PLAN|PLAN))?", scope_text)
@@ -150,7 +159,8 @@ def plan_title_floor(lines):
     pattern = re.compile(r"(?:LEVEL\s+\d+\s+(?:FLOOR\s+)?PLAN|GROUND FLOOR PLAN)", re.I)
     return {
         floor for line in lines.values()
-        if line.get("ffe_floor_code") or pattern.fullmatch(normalize(line["text"]))
+        if (line.get("ffe_floor_code") or pattern.fullmatch(normalize(line["text"]))
+            or ARRANGEMENT_PLAN.fullmatch(normalize(line["text"])))
         for floor in line["floors"]
     }
 
@@ -164,6 +174,16 @@ def detect(lines: dict[str, str], path: Path, settings: Settings) -> Location:
         # in the same native block and never infer a basement number.
         block, sep, line = key.partition(":")
         level_word = normalize(text).upper()
+        if sep and line.isdecimal() and level_word.startswith("LEVEL ") and not info["header"]:
+            combined = text
+            for n in range(int(line) + 1, int(line) + 3):
+                following = lines.get(f"{block}:{n}")
+                if following is None:
+                    break
+                combined += " " + following
+                if ARRANGEMENT_PLAN.fullmatch(normalize(combined)):
+                    info = _parse(combined, settings)
+                    break
         if sep and line.isdecimal() and re.fullmatch(r"LEVELS?|FLOORS?", level_word):
             following = lines.get(f"{block}:{int(line) + 1}", "")
             combined = _parse(f"{text} {following}", settings)

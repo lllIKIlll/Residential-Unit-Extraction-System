@@ -162,6 +162,7 @@ def _prefixes(rules: dict) -> tuple[re.Pattern, dict]:
 
 
 FFE_ROOM_NUMBER = re.compile(r"(?P<floor>BL|GL|L\d{1,3})\.[A-Z0-9]+\.\d+[A-Z]?", re.I)
+NUMBERED_DWELLING_TYPE = re.compile(r"(?:STUDIO|LOFT) APT\.? [A-Z]?\d+[A-Z]?", re.I)
 QUOTED_TYPE = re.compile(r'["“](TYPE [A-Z0-9]+)["”]', re.I)
 
 
@@ -178,7 +179,7 @@ def _pieces(
         for c in obj.characters:
             offsets.append(offsets[-1] + len(c["c"]))
         cuts = {0, len(obj.characters)}
-        if tid in guest_types:
+        if tid in guest_types or NUMBERED_DWELLING_TYPE.fullmatch(obj.normalized):
             pieces.append(Part(tid, obj, 0, len(obj.characters)))
             continue
         for match in pattern.finditer(obj.raw):
@@ -349,7 +350,7 @@ def _classify(
         tags = {kind}
     elif BEDROOM_TYPE.fullmatch(label):
         tags = {"UNIT_TYPE", "ROOM_DESCRIPTOR"}
-    elif DWELLING_TYPE.fullmatch(label):
+    elif DWELLING_TYPE.fullmatch(label) or NUMBERED_DWELLING_TYPE.fullmatch(label):
         tags = {"UNIT_TYPE", "DWELLING_TYPE_WORD"}
     elif ROOM_FEATURE.fullmatch(label):
         tags = {"UNIT_TYPE", "ROOM_FEATURE"}

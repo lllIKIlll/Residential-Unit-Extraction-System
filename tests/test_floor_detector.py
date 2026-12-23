@@ -220,3 +220,12 @@ def test_ffe_plan_title_in_drawing_body_and_conflicting_sheets(settings):
     assert detect({"1:0": "WD2523 – FFE FLOOR PLAN – L1 – PART ZONE C"},
                   Path("package.pdf"), settings).floor is None
     assert detect({"1:0": "FFE FLOOR PLAN -BL -"}, Path("package.pdf"), settings).floor == "B"
+
+
+def test_split_general_arrangement_plan_titles(settings):
+    ground = {"1:0": "LEVEL GROUND -", "1:1": "GENERAL", "1:2": "ARRANGEMENT PLAN"}
+    level = {"1:0": "LEVEL 1 - GENERAL", "1:1": "ARRANGEMENT PLAN"}
+    for lines, floor in [(ground, "G"), (level, "1")]:
+        loc = detect(lines, Path("Drawing.pdf"), settings)
+        assert (loc.floor, loc.source) == (floor, "PDF_TITLE")
+        assert loc.evidence["lines"]["1:0"]["text"].endswith("GENERAL ARRANGEMENT PLAN")
