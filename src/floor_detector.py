@@ -117,6 +117,16 @@ def _parse(text: str, settings: Settings, filename: bool = False) -> dict:
                 unconfirmed_building_terms=ambiguous)
 
 
+def plan_title_floor(lines):
+    """Return floor codes from complete, standalone architectural plan titles."""
+    pattern = re.compile(r"(?:LEVEL\s+\d+\s+(?:FLOOR\s+)?PLAN|GROUND FLOOR PLAN)", re.I)
+    return {
+        floor for line in lines.values()
+        if pattern.fullmatch(normalize(line["text"]))
+        for floor in line["floors"]
+    }
+
+
 def detect(lines: dict[str, str], path: Path, settings: Settings) -> Location:
     """Prefer page titles while preserving ambiguity and the filename fallback."""
     page = {}
@@ -150,6 +160,10 @@ def detect(lines: dict[str, str], path: Path, settings: Settings) -> Location:
     if any(v["unconfirmed_building_terms"] for v in [*page.values(), name]):
         issues.append("楼栋前缀后为多字母词，保留原文待复核")
     floors = {f for info in page.values() for f in info["floors"]}
+    plan_floors = plan_title_floor(page)
+    if len(plan_floors) == 1 and floors - plan_floors:
+        evidence["secondary_floor_mentions"] = sorted(floors - plan_floors)
+        floors = plan_floors
     towers = {b for info in page.values() for b in info["buildings"]}
     if not towers:
         towers.update(name["buildings"])

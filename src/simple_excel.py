@@ -5,8 +5,9 @@ from pathlib import Path
 
 from openpyxl import Workbook
 
-from . import candidate_store, dwellings, floor_review, pair_export
+from . import candidate_store, dwellings, floor_review, pair_export, unpaired_export
 from .excel_exporter import write_sheet
+from .noise_filter import DRAWING_TYPE_LABEL
 
 
 def companion(path: Path) -> Path:
@@ -93,7 +94,8 @@ def export(db, batch: str, detailed: Path, *, reviewed=False) -> Path:
         (batch,),
     ):
         no, ty = pair["number_id"], pair["type_id"]
-        if no in used or ty in used or pair["page_id"] not in by_page:
+        if (no in used or ty in used or pair["page_id"] not in by_page
+                or DRAWING_TYPE_LABEL.fullmatch(pair["normalized_label"])):
             continue
         status = (
             "待核，同层有多份图" if pair["decision"] == "UNRESOLVED" else "自动配对，待确认"
@@ -105,12 +107,29 @@ def export(db, batch: str, detailed: Path, *, reviewed=False) -> Path:
                 reasons.append("同层有多份图")
             status = "人工审核：" + "、".join(reasons)
         pairs.append(pair_export.Pair(
-            pair["page_id"], pair["number"], candidate_store.type_label(pair), status,
+            pair["page_id"], pair["number"], candidate_store.type_label(pair), status, pair["decision"],
         ))
         used.update((no, ty))
     for pair, number, status in pair_export.rows(pairs, pages, registered, registered_sources):
         page = by_page[pair.page_id]
         rows.append((number, pair.family, _remark(status, page["file_name"], page["page_number"])))
+    paired = registered | {
+        key for pair in pairs
+        if (key := unpaired_export.unit_scope(by_page[pair.page_id], pair.number)) is not None
+    }
+    labels = [
+        (row["page_id"], row["candidate_value"])
+        for row in db.execute(
+            """SELECT c.candidate_id,c.page_id,c.candidate_value,c.candidate_categories
+               FROM text_candidates c JOIN pdf_pages p USING(page_id)
+               JOIN pdf_files f USING(file_id)
+               WHERE f.batch_id=? AND c.candidate_type='UNIT_ID' AND c.decision_status='REVIEW'""",
+            (batch,),
+        )
+        if row["candidate_id"] not in used
+        and "LEGEND" not in json.loads(row["candidate_categories"])
+    ]
+    rows.extend(unpaired_export.rows(labels, by_page, paired))
     write_sheet(book, "住宅配对核对", "住宅号 房型编号 备注", rows, widths=(18, 20, 78))
     book.save(dest)
     return dest

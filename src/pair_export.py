@@ -15,6 +15,7 @@ class Pair:
     number: str
     family: str
     status: str
+    decision: str = ""
 
 
 def _deduplicate(pairs, pages, registered_sources):
@@ -52,6 +53,53 @@ def _deduplicate(pairs, pages, registered_sources):
         yield chosen
 
 
+def _merge_repeated_pages(pairs, by_page):
+    """Collapse exact label pairs across a PDF, retaining known separate scopes."""
+    repeated = defaultdict(list)
+    for pair in pairs:
+        page = by_page[pair.page_id]
+        key = (
+            page.get("file_id", page["file_name"]),
+            tuple(page["floor_evidence"].get("members", [])),
+            pair.number.casefold(),
+            pair.family.casefold(),
+        )
+        repeated[key].append(pair)
+
+    for group in repeated.values():
+        if len(group) == 1:
+            yield group[0]
+            continue
+        scopes = {
+            pair.page_id: (
+                by_page[pair.page_id]["building_id"],
+                by_page[pair.page_id]["floor_id"]
+                if by_page[pair.page_id].get("floor_confidence") is not None else None,
+            )
+            for pair in group
+        }
+        buildings = {building for building, _ in scopes.values() if building is not None}
+        floors = {floor for _, floor in scopes.values() if floor is not None}
+        partitions = defaultdict(list)
+        for pair in group:
+            scope = scopes[pair.page_id] if len(buildings) > 1 or len(floors) > 1 else None
+            partitions[scope].append(pair)
+        for matches in partitions.values():
+            chosen = max(
+                matches,
+                key=lambda pair: (
+                    pair.decision in ("PROVISIONAL", "LABEL_GROUP"),
+                    scopes[pair.page_id][1] is not None,
+                    -by_page[pair.page_id]["page_number"],
+                ),
+            )
+            pages = sorted({by_page[pair.page_id]["page_number"] for pair in matches})
+            if len(pages) > 1:
+                locations = "、".join(map(str, pages))
+                chosen = replace(chosen, status=f"{chosen.status}；跨页合并，见第 {locations} 页")
+            yield chosen
+
+
 def rows(pairs, pages, registered=(), registered_sources=()):
     """Return observed and derived review rows without changing the register."""
     by_page = {page["page_id"]: page for page in pages}
@@ -64,7 +112,8 @@ def rows(pairs, pages, registered=(), registered_sources=()):
             ranges[str(member)].append(page)
     registered = set(registered)
     per_page = defaultdict(list)
-    for pair in _deduplicate(pairs, pages, registered_sources):
+    unique = _deduplicate(pairs, pages, registered_sources)
+    for pair in _merge_repeated_pages(unique, by_page):
         per_page[pair.page_id].append(pair)
     for pid, group in per_page.items():
         page = by_page[pid]

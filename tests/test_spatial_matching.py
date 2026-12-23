@@ -341,3 +341,36 @@ def test_typical_export_suggests_floor_ids_without_changing_source_pairs(tmp_pat
                 for floor in (6, 7, 8) for suffix, beds in (("01", 2), ("02", 3))
             }
             assert sum("典型层展开待核" in note for _, _, note in rows) == 4
+
+
+def test_match_reports_explicit_units_without_inventing_family(tmp_path):
+    source = tmp_path / "pdfs"
+    source.mkdir()
+    for name, tags in [
+        ("A-1007-LEVEL 6 PLAN-REV 26.pdf", ["UNIT 601", "INT158 SQM", "EXT18 SQM"]),
+        ("Combined GA.pdf", ["UNIT 601", "28 SQM"]),
+        ("REFLECTED CEILING PLAN.pdf", ["UNIT 601", "UNIT 603"]),
+        ("DETAILS.pdf", ["OPTIONAL", "TYPE SIGN"]),
+    ]:
+        with fitz.open() as doc:
+            page = doc.new_page()
+            page.draw_rect((50, 105, 350, 300), width=1)
+            for i, text in enumerate(["LEVEL 6 PLAN", "LEVEL 7", *tags]):
+                page.insert_text((95, 70 + 16 * i), text, fontsize=11)
+            doc.save(source / name)
+    assert main([
+        "match", "--input", str(source), "--project", "missing-type",
+        "--db", str(tmp_path / "db.sqlite"), "--output", str(tmp_path),
+        "--logs", str(tmp_path / "logs"),
+    ]) == 0
+    with closing(connect(tmp_path / "db.sqlite")) as db:
+        rejected = {
+            r[0] for r in db.execute("SELECT normalized_label FROM text_candidates WHERE decision_status='EXCLUDED'")
+        }
+        assert {"OPTIONAL", "TYPE SIGN", "INT158 SQM", "EXT18 SQM"} <= rejected
+    path = next((tmp_path / "excel").glob("*简易版.xlsx"))
+    with closing(load_workbook(path, read_only=True)) as book:
+        (row,) = list(book.active.values)[1:]
+        assert row[:2] == ("601", None)
+        assert "房型待核" in row[2] and "Combined GA.pdf" in row[2]
+        assert "REFLECTED CEILING PLAN.pdf" not in row[2]

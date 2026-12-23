@@ -11,7 +11,7 @@ from .text_extractor import normalize
 N = r"[+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?"
 CODE = r"[\w.\-/]+"
 QUALIFIED = [
-    ("AREA", rf"(?:AREA|GFA|面积)\s*[:=]?\s*{N}\s*(?:M2|SQ\.?\s*M|FT2|平方米)", "面积字段、数值和单位"),
+    ("AREA", rf"(?:AREA|GFA|INT(?:ERNAL)?|EXT(?:ERNAL)?|面积)\s*[:=]?\s*{N}\s*(?:M2|SQ\.?\s*M|FT2|平方米)", "面积字段、数值和单位"),
     ("DIMENSION", rf"{N}\s*[X×]\s*{N}\s*(?:MM|CM|毫米|厘米)", "成对尺寸及长度单位"),
     ("AXIS", r"(?:GRID(?: LINE)?|AXIS|轴线|轴号)\s*[:#-]?\s*([A-Z]?\d+[A-Z]?|[A-Z])|[A-Z0-9]+轴", "轴线字段与编号"),
     ("DOOR_WINDOW", r"(?:DOOR|WINDOW|门号|窗号)\s*(?:NO\.?|编号|[:#])\s*[A-Z0-9.-]+", "门窗字段与编号"),
@@ -185,8 +185,11 @@ ADDRESS = re.compile(r"^NO\.\s*\d|\b(?:STREET|PARADE|AVENUE|LANE)$|\bCAR\s*PARK\
 ORDINARY_LABEL = re.compile(
     r"(?:TOILETS?|MUSIC|KITCHEN|BATHROOM|LAUNDRY|BALCONY|STORE|STORAGE|LOBBY|"
     r"ENTRY|OFFICE|GARDEN|TERRACE|PLANT|LIFTS?|VOID|ROOF|BEDROOM|LIVING|DINING|"
-    r"STUDY|GROUND|BASEMENT|DATE|COPYRIGHT|10\s+LONDON)", re.I
+    r"STUDY|GROUND|BASEMENT|DATE|COPYRIGHT|OPTIONAL|10\s+LONDON)", re.I
 )
+
+
+DRAWING_TYPE_LABEL = re.compile(r"TYPE\s+(?:SIGN|TAG|PLAN)(?:\s*-)?", re.I)
 
 
 def filter_review_queue(candidates, page_bounds, cfg, image_coverage=0, *, page_rotation=0):
@@ -210,6 +213,8 @@ def filter_review_queue(candidates, page_bounds, cfg, image_coverage=0, *, page_
             reasons.append(f"标注长度 {len(label)} 超出 2–{limit} 字符")
         if angle > 15 + 1e-6:
             reasons.append(f"文字与水平夹角 {angle:.1f}° 超过 15°")
+        if DRAWING_TYPE_LABEL.fullmatch(label):
+            reasons.append("图纸、标识或图例用语")
         if not c.explicit and ORDINARY_LABEL.fullmatch(label):
             reasons.append("普通英文图纸标注")
         if reasons:

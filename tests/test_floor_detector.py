@@ -170,3 +170,35 @@ def test_typical_suggestions_yield_to_independent_floor_plan():
     ]
     unsupported = [source[0], Pair(1, "WEST02", "TYPE B1", "待核")]
     assert [number for _, number, _ in rows(unsupported, [typical])] == ["6.01", "WEST02"]
+
+
+def test_multipage_export_merges_identical_pair_but_keeps_distinct_floors_and_files():
+    from src.pair_export import Pair, rows
+
+    def page(pid, file, number, floor=None):
+        return dict(page_id=pid, file_id=file, file_name=f"{file}.pdf", page_number=number,
+                    floor_id=floor, building_id=None, floor_confidence=90 if floor else None,
+                    floor_evidence={}, non_plan_title=False)
+
+    pages = [page(1, 1, 3), page(2, 1, 14, "1"), page(3, 1, 26, "1"), page(4, 2, 1)]
+    pairs = [
+        Pair(1, "AL01.01", "TYPE 1A-M", "待核", "MANUAL_REVIEW"),
+        Pair(2, "AL01.01", "TYPE 1A-M", "待核", "MANUAL_REVIEW"),
+        Pair(3, "AL01.01", "TYPE 1A-M", "自动配对", "PROVISIONAL"),
+        Pair(4, "AL01.01", "TYPE 1A-M", "自动配对", "PROVISIONAL"),
+    ]
+    result = list(rows(pairs, pages))
+    assert [pair.page_id for pair, _, _ in result] == [3, 4]
+    assert "第 3、14、26 页" in result[0][2]
+
+    pages[2]["floor_id"] = "2"
+    assert len(list(rows(pairs, pages))) == 4
+
+
+def test_complete_plan_title_takes_precedence_over_bare_level_reference(settings):
+    lines = {"1:0": "LEVEL 6", "2:0": "LEVEL 7", "3:0": "LEVEL 6 PLAN"}
+    location = detect(lines, Path("Combined GA.pdf"), settings)
+    assert (location.floor, location.source) == ("6", "PDF_TITLE")
+    assert location.evidence["secondary_floor_mentions"] == ["7"]
+    lines["2:0"] = "LEVEL 7 PLAN"
+    assert detect(lines, Path("Combined GA.pdf"), settings).floor is None
