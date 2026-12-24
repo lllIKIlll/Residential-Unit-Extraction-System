@@ -76,7 +76,8 @@ GLOSSARY_FLOOR_LABELS = {
 
 
 ARRANGEMENT_PLAN = re.compile(
-    r"LEVEL\s+(GROUND|\d{1,3})\s*[-–—:]?\s*GENERAL ARRANGEMENT PLAN", re.I
+    r"\bLEVELS?\s+(?P<scope>GROUND|\d{1,3}(?:\s*[-–—]\s*\d{1,3})?)"
+    r"(?:\s+WITH COMMUNAL)?\s*[-–—:]?\s*GENERAL ARRANGEMENT PLAN", re.I
 )
 
 
@@ -169,12 +170,20 @@ def _parse(text: str, settings: Settings, filename: bool = False) -> dict:
     if furniture:
         floors = [furniture[0]]
         title = True
-    arrangement = ARRANGEMENT_PLAN.fullmatch(normalize(text)) if not filename else None
-    if arrangement:
-        floors = ["G" if arrangement[1].upper() == "GROUND" else str(int(arrangement[1]))]
-        title = True
     scope_text = BUILDING.sub("", upper).strip()
     coverage, members = _scope(scope_text)
+    arrangement = (ARRANGEMENT_PLAN.search(scope_text) if filename
+                   else ARRANGEMENT_PLAN.fullmatch(scope_text))
+    if arrangement and arrangement.end() == len(scope_text):
+        if arrangement["scope"].upper() == "GROUND":
+            floors = ["G"]
+        else:
+            coverage, members = _scope(f'LEVEL {arrangement["scope"]}')
+            floors = []
+        title = not filename
+        multi = len(members) > 1
+    else:
+        arrangement = None
     basement = BASEMENT_TITLE.fullmatch(scope_text)
     if chinese := _chinese_floor(scope_text):
         floors = [chinese]
@@ -194,7 +203,9 @@ def _parse(text: str, settings: Settings, filename: bool = False) -> dict:
         floors = ["G" if scope_text.startswith("G/") else "ROOF"]
     return dict(text=text, floors=floors, buildings=buildings, multi=multi, header=title,
                 coverage=coverage, members=members,
-                unconfirmed_building_terms=ambiguous, **({"ffe_floor_code": furniture[1]} if furniture else {}))
+                unconfirmed_building_terms=ambiguous,
+                **({"arrangement_title": True} if arrangement else {}),
+                **({"ffe_floor_code": furniture[1]} if furniture else {}))
 
 
 NUMBERED_PLAN_TITLE = re.compile(r"FLOOR PLAN\s*[-–—]\s*LEVEL\s+(\d{1,3})", re.I)
@@ -303,6 +314,17 @@ def detect(lines: dict[str, str], path: Path, settings: Settings) -> Location:
         issues.append("楼栋前缀后为多字母词，保留原文待复核")
     floors = {f for info in page.values() for f in info["floors"]}
     plan_floors = plan_title_floor(page)
+    arrangements = [info for info in page.values() if info.get("arrangement_title")]
+    arrangement_scopes = {(tuple(info["floors"]), tuple(info["members"])) for info in arrangements}
+    arrangement = None
+    if len(arrangement_scopes) == 1:
+        title_floors, members = next(iter(arrangement_scopes))
+        primary_floors = set(title_floors) | set(map(str, members))
+        scoped_notes = {n for info in page.values() if info["multi"] for n in info["members"]}
+        if plan_floors | set(map(str, scoped_notes)) <= primary_floors:
+            arrangement = arrangements[0]
+            evidence["secondary_floor_mentions"] = sorted(floors - primary_floors)
+            floors = set(title_floors)
     if (not plan_floors and any(v.get("address_floor_reference") for v in page.values())
             and any(re.fullmatch(r"KEY PLAN\s*:?", normalize(text), re.I) for text in lines.values())):
         locator_floors = {
@@ -330,7 +352,9 @@ def detect(lines: dict[str, str], path: Path, settings: Settings) -> Location:
         issues.append("多个楼栋，需分区复核")
     building = next(iter(towers)) if len(towers) == 1 else None
     floor = source = confidence = None
-    page_multi = any(info["multi"] for info in page.values())
+    if len(arrangement_scopes) > 1:
+        issues.append("多个总布置图楼层标题，需分区复核")
+    page_multi = arrangement["multi"] if arrangement else any(info["multi"] for info in page.values())
     if page_multi or (name["multi"] and not floors):
         issues.append("典型层或范围图，禁止自动展开")
     elif any(v.get("unnumbered_basement") for v in page.values()):
@@ -347,7 +371,8 @@ def detect(lines: dict[str, str], path: Path, settings: Settings) -> Location:
         floor, source, confidence = name["floors"][0], "FILENAME", settings.filename_confidence
     else:
         issues.append("楼层无法唯一确定")
-    sources = [info for info in page.values() if info["members"] and info["multi"]]
+    source_lines = [arrangement] if arrangement else page.values()
+    sources = [info for info in source_lines if info["members"] and info["multi"]]
     if not sources and not floors and name["multi"] and name["members"] and not page_multi:
         sources = [name]
     scopes = {info["coverage"] for info in sources}

@@ -14,6 +14,8 @@ from .text_extractor import normalize
 PLAN_TITLE = re.compile(r"FLOOR PLAN\s*[-–—]\s*LEVEL\s+([0-9]{1,3})(\s*\(TYPICAL\))?", re.I)
 ROOM_TYPES = {"STUDIO", "TWIN ROOM", "ACCESS"}
 NUMBER_FIRST_TYPES = {"STUDIO", "DDA STUDIO", "TWIN SHARE", "ENSUITE"}
+CODED_STUDIO = r"STUDIO [A-Z][0-9]{0,2}(?:-(?:M|[0-9]{1,2}))?"
+ARRANGEMENT_ROOM_TYPE = re.compile(rf"{CODED_STUDIO}|DDA STUDIO|TWIN [A-Z]|[1-9][0-9]?B CLUSTER", re.I)
 DOTTED_ROOM_NUMBER = re.compile(r"(?P<floor>[0-9]{1,3})\.(?P<suffix>[0-9]{2,3})")
 DOTTED_ROOM_TYPE = re.compile(
     r"STUDIO(?: [A-Z])?|ENSUITE(?: [A-Z]| ROOM)?|"
@@ -118,6 +120,21 @@ def _number_first_floor(lines: dict[str, str], location: Location) -> tuple[str 
     return None, False
 
 
+def _arrangement_floors(location: Location) -> set[str]:
+    """Use only a resolved single title or an explicit range on the drawing."""
+    if any("冲突" in reason or "多个" in reason for reason in location.issues):
+        return set()
+    titles = [entry for entry in location.evidence["lines"].values() if entry.get("arrangement_title")]
+    if not titles:
+        return set()
+    if location.source == "PDF_TITLE" and location.confidence is not None:
+        return {location.floor} if (location.floor or "").isdecimal() else set()
+    if location.evidence.get("coverage_source") == "PDF_TITLE" and any(
+            title["members"] == location.evidence["members"] for title in titles):
+        return set(map(str, location.evidence["members"]))
+    return set()
+
+
 def _dotted_family(objects: list[TextObject], index: int, source_lines: dict,
                    rotation: int) -> tuple[int, ...]:
     """Choose the longest recognized type in up to three stacked source lines."""
@@ -143,7 +160,9 @@ def describe_number_first(objects: list[TextObject], lines: dict[str, str], loca
                           rotation: int) -> list[NumberFirstTag]:
     """Recover numbers immediately preceding types in the native text stream."""
     floor, dotted = _number_first_floor(lines, location)
-    if not floor or floor == "0":
+    arrangement_floors = _arrangement_floors(location)
+    supported_floors = arrangement_floors or ({floor} if floor and floor != "0" else set())
+    if not supported_floors:
         return []
     source_lines = defaultdict(list)
     for i, obj in enumerate(objects):
@@ -167,7 +186,9 @@ def describe_number_first(objects: list[TextObject], lines: dict[str, str], loca
             if len(family_indices) != 1 or not 1 <= len(numbers) <= 2:
                 continue
             family = objects[family_indices[0]]
-            if (family.normalized.upper() not in NUMBER_FIRST_TYPES
+            valid_family = (ARRANGEMENT_ROOM_TYPE.fullmatch(family.normalized) if arrangement_floors
+                            else family.normalized.upper() in NUMBER_FIRST_TYPES)
+            if (not valid_family
                     or not re.fullmatch(r"[0-9]{3,5}", number) or number[-2:] == "00"):
                 continue
             if len(numbers) == 2 and (not all(re.fullmatch(r"[0-9]{1,3}", n.normalized) for n in numbers)
@@ -178,10 +199,13 @@ def describe_number_first(objects: list[TextObject], lines: dict[str, str], loca
                 continue
             prefix = number[:-2]
         family_name = " ".join(objects[i].normalized.upper() for i in family_indices)
-        agrees = str(int(prefix)) == floor
-        tags.append(NumberFirstTag(tuple(number_indices), family_indices, number, floor, agrees))
+        printed_floor = str(int(prefix))
+        agrees = printed_floor in supported_floors
+        plan_floor = printed_floor if agrees else ", ".join(sorted(supported_floors, key=int))
+        tags.append(NumberFirstTag(tuple(number_indices), family_indices, number, plan_floor, agrees))
         families[number].add(family_name)
-    studio_anchor = re.compile(r"STUDIO(?: [A-Z])?" if dotted else r"STUDIO")
+    studio_anchor = re.compile(CODED_STUDIO if arrangement_floors and not dotted
+                               else r"STUDIO(?: [A-Z])?" if dotted else r"STUDIO")
     studio_numbers = {t.number for t in tags if t.floor_agrees and len(families[t.number]) == 1
                       and studio_anchor.fullmatch(next(iter(families[t.number])))}
     if len(studio_numbers) < 3:

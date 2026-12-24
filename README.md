@@ -272,6 +272,8 @@ evaluate 的 review_trail 提供导入记录与事件历史的核对，并报告
 
 总布置图有原生楼层图签和反复出现的房间标签时，`match` 也能把 `03.45` 与同一原生文字块中对齐的 `TWIN SHARE`、`ENSUITE` 配对为 `TWIN SHARE ENSUITE`。组内最多读取三行房型，保留原有字母、括号和各行来源。字符上限在这种经验证的跨行房型中逐行应用。
 
+`match` 支持分行排版的 `LEVEL 12-13 GENERAL ARRANGEMENT PLAN` 和 `LEVEL 26 WITH COMMUNAL GENERAL ARRANGEMENT PLAN` 图签。无其他明确楼层图签冲突时，完整图签优先于说明文字里的层数与楼层引用。相邻且对齐的原生房间标签可导出 `STUDIO A2-M`、`TWIN B`、`7B CLUSTER` 等完整房型。连续数字房号按图上实印编号输出，楼层范围单独记在逐页报告中。
+
 页边默认 8% 与超过 20 pt 的字号降权，其余位置及字号加权。符合地址模式的标注降权。PENTHOUSE、PENTHHOUSE、ENSUITE 等给房型角色加分，仍需人工确认。页边和最大长度可在 config/recognition_rules.json 调整。
 
 旋转页按 PDF 显示方向应用 15° 筛选，原生坐标和方向仍保留以便回查。复核、简易版及新确认的住宅登记保留图纸明示的 TYPE 房型前缀。

@@ -602,3 +602,36 @@ def test_arrangement_plan_pairs_dotted_numbers_with_complete_stacked_types(tmp_p
         """).fetchall()
         assert len(tags) == 8 and tags[-1][:2] == ("04.46", "UNRESOLVED")
         assert [p["raw"] for p in json.loads(tags[4][2])] == ["DELUXE", "STUDIO", "(ADAPTABLE)"]
+
+
+@pytest.mark.parametrize(("title", "prefix", "expected_floor", "members"), [
+    ("LEVEL 12-13 GENERAL", "12", None, [12, 13]),
+    ("LEVEL 26 WITH COMMUNAL GENERAL", "26", "26", []),
+])
+def test_split_arrangement_titles_with_coded_room_labels(tmp_path, title, prefix, expected_floor, members):
+    pdf = tmp_path / "Arrangement.pdf"
+    residential = ["STUDIO A2-M", "STUDIO D-2", "STUDIO C", "TWIN B", "7B CLUSTER", "DDA STUDIO"]
+    with fitz.open() as doc:
+        page = doc.new_page(width=700, height=900)
+        page.draw_rect((40, 145, 650, 775))
+        page.insert_textbox((45, 40, 550, 95), f"{title}\nARRANGEMENT PLAN", fontsize=12)
+        for x, note in [(45, "24 LEVELS"), (160, "3 LEVELS"), (260, "Level 1/ 250"), (395, "Ground Floor")]:
+            page.insert_text((x, 125), note, fontsize=11)
+        for i, family in enumerate(residential + ["COMMUNAL LOUNGE"], 1):
+            x, y = 65 + i % 3 * 190, 180 + i // 3 * 140
+            page.insert_textbox((x, y, x + 140, y + 55), f"{prefix}{i:02d}\n{family}",
+                                fontsize=10, align=1, lineheight=1.15)
+        doc.save(pdf)
+    db_path = tmp_path / "db.sqlite"
+    assert main(["match", "--input", str(pdf), "--db", str(db_path),
+                 "--output", str(tmp_path), "--logs", str(tmp_path / "logs")]) == 0
+    with closing(connect(db_path)) as db:
+        row = db.execute("SELECT floor_id, floor_evidence FROM pdf_pages").fetchone()
+        evidence = json.loads(row["floor_evidence"])
+        assert row["floor_id"] == expected_floor
+        assert evidence.get("members", []) == members
+        assert evidence["secondary_floor_mentions"] == ["24", "3", "G"]
+    with closing(load_workbook(next((tmp_path / "excel").glob("*简易版.xlsx")), read_only=True)) as book:
+        assert [r[:2] for r in list(book.active.values)[1:]] == [
+            (f"{prefix}{i:02d}", family) for i, family in enumerate(residential, 1)
+        ]
