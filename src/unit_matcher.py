@@ -85,9 +85,33 @@ def save_pairs(db, page_id, entries, assignment, regions, walls, cfg):
                 db.execute("INSERT INTO spatial_pairs VALUES (?,?,?,?,?)",
                            (page_id, cid, family, "MANUAL_REVIEW", encode(evidence)))
 
+    def native_family(candidate):
+        return candidate.hints.get("image_backed_room_family") or candidate.hints.get("native_room_family")
+
+    native_families = {c.ids[0]: cid for cid, c in entries if native_family(c)}
+    for cid, c in entries:
+        key = "native_room_tag" if c.hints.get("native_room_tag") else "image_backed_room_tag"
+        tag = c.hints.get(key)
+        family = native_families.get(tag["type_text_id"]) if tag else None
+        if family is not None:
+            reasons = []
+            if not tag["number_floor_agrees"]:
+                reasons.append("房号前缀与图示楼层不符")
+            if tag.get("conflicting_types"):
+                reasons.append("同一房号存在不同房型")
+            status = "UNRESOLVED" if reasons else "MANUAL_REVIEW"
+            if not reasons:
+                reasons.append("按同组原生房号与房型配对" if key == "native_room_tag"
+                               else "图像底图上的原生房号与房型标注")
+            db.execute("INSERT INTO spatial_pairs VALUES (?,?,?,?,?)",
+                       (page_id, cid, family, status,
+                        encode({key: tag, "manual_review_reasons": reasons})))
+
     types = [(i, c) for i, c in entries if _family(c)
              and not c.hints.get("guest_room_number_text_id")
-             and not c.hints.get("apartment_colour_swatch")]
+             and not c.hints.get("apartment_colour_swatch")
+             and not c.hints.get("native_room_family_fragment")
+             and not native_family(c)]
     type_index = STRtree([Point(*c.center) for _, c in types])
     wall_index = STRtree(walls)
     boundaries = {r.key: r.state for r in regions}
@@ -95,6 +119,8 @@ def save_pairs(db, page_id, entries, assignment, regions, walls, cfg):
         (i, c)
         for i, c in entries
         if not c.hints.get("ffe_room_tag_required") and not c.hints.get("apartment_area_tag")
+        and not c.hints.get("image_backed_room_tag")
+        and not c.hints.get("native_room_tag")
         and (c.kind == "UNIT_ID" or (
             "UNIT_ID" in c.categories and not _family(c)
             and (c.hints.get("neighbors") or c.hints.get("residential_context"))

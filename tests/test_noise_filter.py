@@ -122,7 +122,7 @@ def test_batch_candidate_screening(tmp_path):
             page.draw_rect((30, 30, 570, 770))
             if n == 3:
                 image = fitz.Pixmap(fitz.csRGB, (0, 0, 20, 20), False)
-                image.clear_with(255)
+                image.clear_with(240)
                 page.insert_image(page.rect, pixmap=image)
             labels = [(100, 100, f"UNIT 10{n}", 10, 0)]
             if n < 3:
@@ -200,3 +200,51 @@ def test_area_with_separate_superscript_excludes_number_and_unit(text):
     assert area.status == "EXCLUDED"
     assert [part.raw for part in area.parts] == [text, "2"]
     assert {c.label for c in cs if c.status == "REVIEW"} == {"TYPE 1", "RM 07"}
+
+
+@pytest.mark.parametrize(("coverage", "status"), [(0.79, "REVIEW"), (0.8, "REVIEW"), (0.801, "EXCLUDED")])
+def test_image_coverage_cutoff(coverage, status):
+    from src.noise_filter import filter_review_queue
+
+    (candidate,) = run([(80, 100, "UNIT 201")])
+    filter_review_queue([candidate], fitz.Rect(0, 0, 600, 800), {}, image_coverage=coverage)
+    assert candidate.status == status
+    if status == "EXCLUDED":
+        assert "超过 80%" in candidate.exclusion
+
+
+def test_image_coverage_is_checked_independently_on_each_pdf_page(tmp_path):
+    import json
+    import sqlite3
+    from contextlib import closing
+    from main import main
+
+    path = tmp_path / "Mixed coverage.pdf"
+    with fitz.open() as doc:
+        image = fitz.Pixmap(fitz.csRGB, (0, 0, 8, 8), False)
+        image.clear_with(240)
+        for level, width in enumerate((810, 800, 600, 900), 1):
+            page = doc.new_page(width=1000, height=1000)
+            page.insert_image(fitz.Rect(0, 0, width, 1000), pixmap=image, keep_proportion=False)
+            page.draw_rect((75, 90, 425, 500))
+            page.insert_text((95, 55), f"LEVEL {level} FLOOR PLAN", fontsize=12)
+            page.insert_text((130, 160), f"UNIT {level}01", fontsize=12)
+            page.insert_text((130, 230), "LOBBY", fontsize=12)
+            if level == 4:
+                for i in range(24):
+                    y = 300 + 20 * i
+                    page.draw_rect((120, y - 14, 400, y + 5))
+                    page.insert_text((130, y), "LIVING ROOM")
+        doc.save(path)
+    db = tmp_path / "run.sqlite"
+    assert main(["match", "--input", str(path), "--db", str(db),
+                 "--output", str(tmp_path), "--logs", str(tmp_path / "logs")]) == 0
+    with closing(sqlite3.connect(db)) as conn:
+        pages = conn.execute("""
+            SELECT p.page_number,p.metrics,c.decision_status
+            FROM pdf_pages p JOIN text_candidates c USING(page_id)
+            WHERE c.candidate_type='UNIT_ID' ORDER BY p.page_number
+        """).fetchall()
+    assert [(i, json.loads(metrics)["image_coverage"], status) for i, metrics, status in pages] == [
+        (1, 0.81, "EXCLUDED"), (2, 0.80, "REVIEW"), (3, 0.60, "REVIEW"), (4, 0.90, "REVIEW"),
+    ]

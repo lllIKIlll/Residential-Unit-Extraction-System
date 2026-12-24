@@ -10,12 +10,12 @@ from time import perf_counter
 import pymupdf as fitz
 
 from . import candidate_detector, candidate_store, dimension_analyzer, noise_filter
-from . import apartment_legend, confidence, spatial
+from . import apartment_legend, confidence, native_room_tags, spatial
 from .database_manager import encode, now, save_page, savepoint
 from .file_manager import digest, discover
 from .floor_detector import detect
 from .models import Assessment, Location, Settings, Status
-from .pdf_validator import aggregate, assess
+from .pdf_validator import MAX_CANDIDATE_IMAGE_COVERAGE, aggregate, assess
 from .text_extractor import extract, visible_lines
 
 
@@ -217,9 +217,21 @@ class Batch:
                 except Exception as exc:
                     error = f"{type(exc).__name__}: {exc}"
                     check = Assessment(Status.ERROR, [error], {})
-                if self.analyze and check.metrics.get("image_coverage", 0) > 0.4:
-                    check.metrics["candidate_text_excluded"] = True
-                    check.reasons.append("图片覆盖率超过 40%，排除本页住宅候选文字")
+                room_tags = {}
+                coverage = check.metrics.get("image_coverage", 0)
+                limit = MAX_CANDIDATE_IMAGE_COVERAGE
+                over_image_limit = self.analyze and check.metrics.get("image_filter_applied", False)
+                if (self.match and check.status in (Status.USABLE, Status.REVIEW)
+                        and check.metrics.get("raw_image_coverage", 0) > limit):
+                    room_tags = native_room_tags.describe(objects, lines, location, page.rotation)
+                    if room_tags:
+                        check.metrics["image_backed_room_tags"] = len(room_tags)
+                if over_image_limit:
+                    check.metrics["candidate_text_excluded"] = not room_tags
+                    if room_tags:
+                        check.reasons.append(f"有效图片覆盖率超过 {limit:.0%}，仅保留有重复布局证据的原生房号与房型待核")
+                    else:
+                        check.reasons.append(f"有效图片覆盖率超过 {limit:.0%}，排除本页住宅候选文字")
                 page_id = save_page(self.db, file_id, page, objects, location, check)
                 if self.rules and not error:
                     try:
@@ -231,8 +243,7 @@ class Batch:
                                 (page_id,),
                             )
                             items = list(zip((r[0] for r in ids), objects, strict=True))
-                            coverage = check.metrics.get("image_coverage", 0) if self.analyze else 0
-                            assessment = replace(check, status=Status.USABLE) if coverage > 0.4 else check
+                            assessment = replace(check, status=Status.USABLE) if over_image_limit else check
                             guest_floors = {
                                 entry["ffe_floor_code"] for entry in location.evidence.get("lines", {}).values()
                                 if entry.get("ffe_floor_code") and entry["floors"] == [location.floor]
@@ -243,7 +254,7 @@ class Batch:
                             candidates = candidate_detector.detect(
                                 items, assessment, self.rules, guest_floor=guest_floor
                             )
-                            if self.analyze and candidates and coverage <= 0.4:
+                            if self.analyze and candidates and not over_image_limit:
                                 noise_filter.apply(candidates, self.rules)
                                 scale = dimension_analyzer.analyze(
                                     page, candidates, lines, self.rules
@@ -258,12 +269,19 @@ class Batch:
                                         page_id,
                                     ),
                                 )
+                            if room_tags:
+                                native_room_tags.attach(candidates, items, room_tags)
+                            if self.match and not over_image_limit and candidates:
+                                number_first = native_room_tags.describe_number_first(
+                                    objects, lines, location, page.rotation
+                                )
+                                native_room_tags.attach_number_first(candidates, items, number_first)
                             if self.analyze:
                                 noise_filter.filter_review_queue(
                                     candidates, page.rect * page.derotation_matrix, self.rules, coverage,
-                                    page_rotation=page.rotation
+                                    page_rotation=page.rotation, image_filter_applied=over_image_limit,
                                 )
-                            if self.match and check.status == Status.USABLE and coverage <= 0.4:
+                            if self.match and check.status == Status.USABLE and not over_image_limit:
                                 apartment_legend.identify(page, items, candidates, location)
                             candidate_ids = candidate_store.save(self.db, page_id, candidates)
                             if getattr(self, "geometry", None):
@@ -274,7 +292,7 @@ class Batch:
                                     candidates,
                                     candidate_ids,
                                     self.geometry,
-                                    check.status == Status.USABLE,
+                                    check.status == Status.USABLE and not over_image_limit,
                                     self.match,
                                 )
                             confidence.save_page_scores(self.db, page_id, self.candidate_scoring)

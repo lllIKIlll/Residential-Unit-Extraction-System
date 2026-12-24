@@ -197,6 +197,9 @@ def _parse(text: str, settings: Settings, filename: bool = False) -> dict:
                 unconfirmed_building_terms=ambiguous, **({"ffe_floor_code": furniture[1]} if furniture else {}))
 
 
+NUMBERED_PLAN_TITLE = re.compile(r"FLOOR PLAN\s*[-–—]\s*LEVEL\s+(\d{1,3})", re.I)
+
+
 def plan_title_floor(lines):
     """Return floor codes from complete, standalone architectural plan titles."""
     pattern = re.compile(r"LEVEL\s+\d+\s+(?:FLOOR\s+)?PLAN")
@@ -204,6 +207,7 @@ def plan_title_floor(lines):
     for line in lines.values():
         title = normalize(line["text"]).upper()
         if (line.get("ffe_floor_code") or line.get("drawing_title_reference") or pattern.fullmatch(title)
+                or NUMBERED_PLAN_TITLE.fullmatch(title)
                 or ARRANGEMENT_PLAN.fullmatch(title)
                 or (title.endswith(("PLAN", "平面图"))
                     and (NAMED_TITLE.fullmatch(title) or BASEMENT_TITLE.fullmatch(title)))):

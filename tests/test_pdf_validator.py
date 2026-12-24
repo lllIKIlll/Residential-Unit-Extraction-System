@@ -84,6 +84,78 @@ def test_image_union_and_rotation(settings, tmp_path):
         assert check(page, settings, tmp_path).status == Status.REVIEW
 
 
+def _image(colour, colorspace=fitz.csRGB):
+    pix = fitz.Pixmap(colorspace, (0, 0, 8, 8), False)
+    pix.clear_with(colour)
+    return pix
+
+
+def _native_layout(page):
+    page.insert_text((55, 45), "LEVEL 09 FLOOR PLAN")
+    for i in range(24):
+        y = 72 + i * 22
+        page.draw_rect((40, y - 14, 400, y + 5))
+        page.insert_text((55, y), f"UNIT {901+i}     TYPE B1")
+
+
+def test_rotated_hybrid_drawing_excludes_bottom_tiles_but_keeps_foreground(settings, tmp_path):
+    with fitz.open() as doc:
+        page = doc.new_page(width=500, height=700)
+        for x in (0, 250):
+            page.insert_image((x, 0, x + 250, 700), pixmap=_image(170), keep_proportion=False)
+        _native_layout(page)
+        page.insert_image((400, 400, 500, 680), pixmap=_image(120), keep_proportion=False)
+        page.set_rotation(90)
+        result = check(page, settings, tmp_path)
+        assert result.status == Status.USABLE
+        assert result.metrics["page_kind"] == "HYBRID_DRAWING"
+        assert result.metrics["raw_image_coverage"] == pytest.approx(1)
+        assert result.metrics["image_coverage"] == pytest.approx(0.08)
+        assert result.metrics["excluded_image_placements"] == {"bottom_background": 2}
+        assert not result.metrics["image_filter_applied"]
+
+
+def test_strong_native_evidence_bypasses_high_effective_coverage(settings, tmp_path):
+    with fitz.open() as doc:
+        page = doc.new_page(width=500, height=700)
+        page.draw_rect((10, 10, 480, 680))
+        page.insert_image((0, 0, 450, 700), pixmap=_image(180), keep_proportion=False)
+        _native_layout(page)
+        result = check(page, settings, tmp_path)
+        assert result.status == Status.USABLE
+        assert result.metrics["page_kind"] == "HYBRID_DRAWING"
+        assert result.metrics["image_coverage"] == pytest.approx(0.9)
+        assert not result.metrics["image_filter_applied"]
+
+
+def test_full_page_image_with_only_native_title_keeps_its_coverage(settings, tmp_path):
+    with fitz.open() as doc:
+        page = add_scan(doc)
+        for i in range(24):
+            page.draw_line((20 + i * 15, 80), (20 + i * 15, 600))
+        page.insert_text((35, 50), "LEVEL 09 FLOOR PLAN")
+        result = check(page, settings, tmp_path)
+        assert result.status == Status.UNAVAILABLE
+        assert result.metrics["page_kind"] == "IMAGE_DOMINANT"
+        assert result.metrics["image_coverage"] == pytest.approx(1)
+        assert result.metrics["image_filter_applied"]
+
+
+def test_exact_white_and_zero_alpha_images_are_excluded_per_placement(settings, tmp_path):
+    with fitz.open() as doc:
+        page = doc.new_page(width=500, height=700)
+        page.insert_image((0, 0, 150, 700), pixmap=_image(255), keep_proportion=False)
+        image = _image(180).tobytes("png")
+        zero = _image(0, fitz.csGRAY).tobytes("png")
+        translucent = _image(128, fitz.csGRAY).tobytes("png")
+        page.insert_image((150, 0, 350, 700), stream=image, mask=zero, keep_proportion=False)
+        page.insert_image((350, 0, 500, 700), stream=image, mask=translucent, keep_proportion=False)
+        result = check(page, settings, tmp_path)
+        assert result.metrics["raw_image_coverage"] == pytest.approx(1)
+        assert result.metrics["image_coverage"] == pytest.approx(0.3)
+        assert result.metrics["excluded_image_placements"] == {"white": 1, "zero_alpha_mask": 1}
+
+
 def test_hidden_text_not_body(settings, tmp_path):
     with fitz.open() as doc:
         page = add_scan(doc)

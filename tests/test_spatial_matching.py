@@ -486,3 +486,119 @@ def test_apartment_legend_reuses_swatch_only_with_local_bedroom_evidence(tmp_pat
         assert sorted(r[:2] for r in list(book.active.values)[1:]) == [
             ("201", "2 Bed+ Apartment"), ("202", "2 Bed+ Apartment"), ("203", None), ("204", None)
         ]
+
+
+def test_image_backed_floor_plan_retains_only_verified_native_room_tags(tmp_path):
+    pdf = tmp_path / "Image-backed plans.pdf"
+    with fitz.open() as doc:
+        for title in ("FLOOR PLAN - LEVEL 04 (TYPICAL)", "REFLECTED CEILING PLAN - LEVEL 04"):
+            page = doc.new_page()
+            image = fitz.Pixmap(fitz.csRGB, (0, 0, 8, 8), False)
+            image.clear_with(240)
+            page.insert_image(page.rect, pixmap=image)
+            page.insert_text((70, 55), title, fontsize=12)
+            for i, (family, number) in enumerate([
+                ("STUDIO", "0403"), ("STUDIO", "404"), ("STUDIO", "405"),
+                ("TWIN ROOM", "429"), ("ACCESS", "439"),
+                ("CLUSTER COMMON ROOM", "401"), ("STUDIO", "528"),
+            ]):
+                y = 140 + i * 55
+                page.insert_textbox((105, y, 350, y + 42), f"{family}\n{number}",
+                                    fontsize=10, align=1, lineheight=1.1)
+        doc.save(pdf)
+    db_path = tmp_path / "db.sqlite"
+    assert main(["match", "--input", str(pdf), "--db", str(db_path),
+                 "--output", str(tmp_path), "--logs", str(tmp_path / "logs")]) == 0
+    with closing(load_workbook(next((tmp_path / "excel").glob("*简易版.xlsx")), read_only=True)) as book:
+        assert sorted(r[:2] for r in list(book.active.values)[1:]) == [
+            ("0403", "STUDIO"), ("404", "STUDIO"), ("405", "STUDIO"),
+            ("429", "TWIN ROOM"), ("439", "ACCESS")
+        ]
+    with closing(connect(db_path)) as db:
+        assert db.execute("SELECT count(*) FROM spatial_pairs WHERE decision='UNRESOLVED'").fetchone()[0] == 1
+        assert db.execute("SELECT count(*) FROM spatial_pairs JOIN pdf_pages USING(page_id) "
+                          "WHERE page_number=2").fetchone()[0] == 0
+
+
+def test_repeated_room_tags_join_native_digits_and_check_floor(tmp_path):
+    pdf = tmp_path / "Room labels.pdf"
+    regular, bold = fitz.Font("helv"), fitz.Font("hebo")
+    with fitz.open() as doc:
+        for title in ("FLOOR PLAN -LEVEL 03", "REFLECTED CEILING PLAN - LEVEL 03"):
+            page = doc.new_page()
+            page.draw_rect((40, 90, 450, 735))
+            page.insert_text((55, 55), title)
+            page.insert_text((55, 75), "MEZZANINE")
+            for i, (prefix, suffix, room_type) in enumerate([
+                ("03", "02", "STUDIO"), ("03", "03", "STUDIO"), ("03", "04", "STUDIO"),
+                ("03", "05", "DDA STUDIO"), ("03", "06", "TWIN SHARE"),
+                ("03", "07", "ENSUITE"), ("03", "08", "CLUSTER CORRIDOR"),
+                ("02", "09", "STUDIO"), ("03", "10", "STUDIO"), ("03", "10", "ENSUITE"),
+            ]):
+                y = 131 + i * 52
+                writer = fitz.TextWriter(page.rect)
+                writer.append((140, y), prefix, font=regular, fontsize=12)
+                writer.append((155.3, y), suffix, font=bold, fontsize=12)
+                writer.append((154.3 - regular.text_length(room_type, 12) / 2, y + 15),
+                              room_type, font=regular, fontsize=12)
+                writer.write_text(page)
+        doc.save(pdf)
+    db_path = tmp_path / "db.sqlite"
+    assert main(["match", "--input", str(pdf), "--db", str(db_path),
+                 "--output", str(tmp_path), "--logs", str(tmp_path / "logs")]) == 0
+    with closing(load_workbook(next((tmp_path / "excel").glob("*简易版.xlsx")), read_only=True)) as book:
+        assert sorted(r[:2] for r in list(book.active.values)[1:]) == [
+            ("0302", "STUDIO"), ("0303", "STUDIO"), ("0304", "STUDIO"),
+            ("0305", "DDA STUDIO"), ("0306", "TWIN SHARE"), ("0307", "ENSUITE"),
+        ]
+    with closing(connect(db_path)) as db:
+        assert db.execute("SELECT floor_id FROM pdf_pages WHERE page_number=1").fetchone()[0] == "3"
+        results = db.execute("""
+            SELECT page_number, candidate_value, decision, sources
+            FROM spatial_pairs m JOIN pdf_pages p USING(page_id)
+            JOIN text_candidates c ON c.candidate_id=m.number_id
+            WHERE json_extract(m.evidence, '$.native_room_tag') IS NOT NULL
+            ORDER BY candidate_value, candidate_id
+        """).fetchall()
+        assert {row[0] for row in results} == {1}
+        assert [r[1] for r in results if r[2] == "UNRESOLVED"] == ["0209", "0310", "0310"]
+        assert [source["raw"] for source in json.loads(results[1][3])] == ["03", "02"]
+
+
+def test_arrangement_plan_pairs_dotted_numbers_with_complete_stacked_types(tmp_path):
+    pdf = tmp_path / "Arrangement.pdf"
+    labels = [
+        ("03.01", "STUDIO A"), ("03.02", "STUDIO B"), ("03.03", "STUDIO A"),
+        ("03.31", "TWIN SHARE\nSTUDIO"), ("03.33", "DELUXE\nSTUDIO\n(ADAPTABLE)"),
+        ("03.35", "ENSUITE\nROOM"), ("03.45", "TWIN SHARE\nENSUITE"),
+        ("03.101", "STUDENT\nCOMMUNAL\nAREA"), ("04.46", "STUDIO A"),
+    ]
+    with fitz.open() as doc:
+        page = doc.new_page(width=700, height=900)
+        page.draw_rect((30, 100, 650, 780))
+        page.insert_text((45, 55), "Level 03")
+        page.insert_text((45, 75), "General Arrangement Plans")
+        for i, (number, family) in enumerate(labels):
+            x, y = 60 + i % 3 * 190, 140 + i // 3 * 120
+            page.insert_textbox((x, y, x + 130, y + 60), f"{number}\n{family}",
+                                fontsize=10, align=1, lineheight=1.15)
+        page.insert_textbox((80, 600, 170, 650), "W.40\n03.01",
+                            fontsize=7, align=1, lineheight=1.15)
+        doc.save(pdf)
+    db_path = tmp_path / "db.sqlite"
+    assert main(["match", "--input", str(pdf), "--db", str(db_path),
+                 "--output", str(tmp_path), "--logs", str(tmp_path / "logs")]) == 0
+    with closing(load_workbook(next((tmp_path / "excel").glob("*简易版.xlsx")), read_only=True)) as book:
+        assert sorted(r[:2] for r in list(book.active.values)[1:]) == [
+            (number, family.replace("\n", " ")) for number, family in labels[:-2]
+        ]
+    with closing(connect(db_path)) as db:
+        tags = db.execute("""
+            SELECT n.candidate_value, m.decision, t.sources
+            FROM spatial_pairs m JOIN text_candidates n ON n.candidate_id=m.number_id
+            JOIN text_candidates t ON t.candidate_id=m.type_id
+            WHERE json_extract(m.evidence, '$.native_room_tag') IS NOT NULL
+            ORDER BY n.candidate_value
+        """).fetchall()
+        assert len(tags) == 8 and tags[-1][:2] == ("04.46", "UNRESOLVED")
+        assert [p["raw"] for p in json.loads(tags[4][2])] == ["DELUXE", "STUDIO", "(ADAPTABLE)"]

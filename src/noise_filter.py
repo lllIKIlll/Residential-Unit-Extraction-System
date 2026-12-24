@@ -5,6 +5,7 @@ import re
 from collections import defaultdict
 
 from .candidate_detector import AREA_LABEL, Candidate, grid_cell, nearby
+from .pdf_validator import MAX_CANDIDATE_IMAGE_COVERAGE
 from .text_extractor import normalize
 
 # Only whole, qualified annotations can be excluded by semantic evidence.
@@ -196,12 +197,15 @@ ORDINARY_LABEL = re.compile(
 DRAWING_TYPE_LABEL = re.compile(r"TYPE\s+(?:SIGN|TAG|PLAN)(?:\s*-)?", re.I)
 
 
-def filter_review_queue(candidates, page_bounds, cfg, image_coverage=0, *, page_rotation=0):
+def filter_review_queue(candidates, page_bounds, cfg, image_coverage=0, *, page_rotation=0,
+                        image_filter_applied=None):
     """Apply hard screening and record independent scoring evidence."""
+    if image_filter_applied is None:
+        image_filter_applied = image_coverage > MAX_CANDIDATE_IMAGE_COVERAGE
     margin = cfg.get("page_edge_fraction", 0.08)
     limit = cfg.get("max_label_chars", 16)
     for c in candidates:
-        if c.status != "REVIEW" and not (image_coverage > 0.4 and c.status == "CONTEXT"):
+        if c.status != "REVIEW" and not (image_filter_applied and c.status == "CONTEXT"):
             continue
         label = normalize(c.label)
         x, y = c.center
@@ -211,9 +215,13 @@ def filter_review_queue(candidates, page_bounds, cfg, image_coverage=0, *, page_
         address = bool(ADDRESS.search(label))
         room_type = bool(c.categories.intersection({"DWELLING_TYPE_WORD", "ROOM_FEATURE"}))
         reasons = []
-        if image_coverage > 0.4:
-            reasons.append(f"页面图片覆盖率 {image_coverage:.1%} 超过 40%")
-        if not 2 <= len(label) <= limit:
+        if image_filter_applied and not (
+            c.hints.get("image_backed_room_tag") or c.hints.get("image_backed_room_family")
+        ):
+            reasons.append(f"页面图片覆盖率 {image_coverage:.1%} 超过 {MAX_CANDIDATE_IMAGE_COVERAGE:.0%}")
+        verified_multiline = (c.hints.get("native_room_family") and len(c.parts) > 1
+                              and all(2 <= len(normalize(part.raw)) <= limit for part in c.parts))
+        if not 2 <= len(label) <= limit and not verified_multiline:
             reasons.append(f"标注长度 {len(label)} 超出 2–{limit} 字符")
         if angle > 15 + 1e-6:
             reasons.append(f"文字与水平夹角 {angle:.1f}° 超过 15°")

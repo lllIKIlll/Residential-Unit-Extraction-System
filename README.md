@@ -91,7 +91,7 @@ python -m venv .venv
 |PARTIALLY_USABLE|文件有可用页且有其他状态的页，逐页查看报告|
 |PROCESSING_ERROR|文件或页面处理异常，见错误信息及日志|
 
-在 config/settings.json 调整初筛参数。min_body_lines 和 min_vector_paths 为最低正文行数和路径数，max_image_coverage 是页内图片外接矩形并集面积比例上限，max_bad_char_fraction 为整体或正文的异常字符比例上限，max_paths_per_body_line 检查路径过密。header_terms、typical_terms 供图签和典型层检查。title_confidence、filename_confidence 仅为初始证据分，未经校准，不能解释为概率。所有文字对象均保存，标题筛查只用于评估可用性。
+在 config/settings.json 调整初筛参数。min_body_lines 和 min_vector_paths 为最低正文行数和路径数，max_image_coverage 用于标记高图片覆盖及提示复核，max_bad_char_fraction 为整体或正文的异常字符比例上限，max_paths_per_body_line 检查路径过密。header_terms、typical_terms 供图签和典型层检查。title_confidence、filename_confidence 仅为初始证据分，未经校准，不能解释为概率。所有文字对象均保存，标题筛查只用于评估可用性。
 
 ## 故障排查与验证边界
 
@@ -262,7 +262,15 @@ evaluate 的 review_trail 提供导入记录与事件历史的核对，并报告
 
 运行 `analyze` 或 `run` 后，可在 Candidate_Review 的“复核分组”中筛掉以“疑似干扰·”开头的组。复核工作簿 Manual_Review 也可按优先级“疑似干扰”一次筛掉这些行。覆盖尺寸、轴号、门窗、详图、楼梯、走廊、面积、标高和比例尺。证据明确的排除记录见 Exclusion_Log，页面文字质量不足或编码多义时保留待核记录。
 
-运行新版 `analyze` 或 `run` 重新分析 PDF。图片覆盖率严格大于 40% 的页保留原始文字审计，并排除该页住宅候选。候选规范标注长度须为 2–16 字符（含前缀与空格），文字方向与水平轴的夹角须不超过 15°。TOILET、MUSIC 等已知普通标注按词表排除。跨页出现频率不参与候选排除。已使用旧规则处理的批次需从原 PDF 重新分析。
+运行新版 `analyze`、`match` 或 `run` 重新分析 PDF。图片覆盖率按页计算。至少 24 条原生矢量路径、12 行可见正文，并且至少 20 个可见文字片段或 16 行可见文字的页面，在文本编码正常且正文具备文字上下文时，可识别为高证据混合图纸。即使有效图片覆盖率超过 80%，这类页面也保留正常住宅候选分析。
+
+有效覆盖率使用页内图片外接矩形的并集。全白、全透明和蒙版 alpha 全为 0 的图片不计入。高证据混合图纸中，最先绘制且覆盖至少 95% 页面的单张图片或拼接图块视为背景。报告保留 `raw_image_coverage`、`image_coverage`、`page_kind`、`image_filter_applied` 与各类排除数量。正文证据不足且有效覆盖率严格大于 80% 的页面排除一般住宅候选，并保留原始文字供审计。明确楼层图若反复出现对齐的原生房号与房型标注，已验证这些布局的配对进入人工核对。
+
+候选规范标注长度须为 2–16 字符（含前缀与空格），文字方向与水平轴的夹角须不超过 15°。TOILET、MUSIC 等已知普通标注按词表排除。跨页出现频率不参与候选排除。已使用旧规则处理的批次需从原 PDF 重新分析。
+
+`match` 可从具有明确数字楼层图签的平面图读取重复出现的双行房间标签。程序检查原生文字块、字符基线、字距、两行对齐和编号前缀；同一行分成两段的房号保留原有数字与前导零。STUDIO、DDA STUDIO、TWIN SHARE 和 ENSUITE 在这种标签中按图纸原文导出为待核房型。典型层备注下也可核对图中实际印出的房号；这种标签不会按备注自动补号。房号楼层不符或同号多房型时，详表保留原文供复核。
+
+总布置图有原生楼层图签和反复出现的房间标签时，`match` 也能把 `03.45` 与同一原生文字块中对齐的 `TWIN SHARE`、`ENSUITE` 配对为 `TWIN SHARE ENSUITE`。组内最多读取三行房型，保留原有字母、括号和各行来源。字符上限在这种经验证的跨行房型中逐行应用。
 
 页边默认 8% 与超过 20 pt 的字号降权，其余位置及字号加权。符合地址模式的标注降权。PENTHOUSE、PENTHHOUSE、ENSUITE 等给房型角色加分，仍需人工确认。页边和最大长度可在 config/recognition_rules.json 调整。
 
