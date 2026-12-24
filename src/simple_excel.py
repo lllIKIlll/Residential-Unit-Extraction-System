@@ -100,8 +100,8 @@ def export(db, batch: str, detailed: Path, *, reviewed=False) -> Path:
         status = (
             "待核，同层有多份图" if pair["decision"] == "UNRESOLVED" else "自动配对，待确认"
         )
+        evidence = json.loads(pair["evidence"])
         if pair["decision"] == "MANUAL_REVIEW":
-            evidence = json.loads(pair["evidence"])
             reasons = list(evidence.get("manual_review_reasons", []))
             if evidence.get("same_floor_overlap"):
                 reasons.append("同层有多份图")
@@ -109,7 +109,9 @@ def export(db, batch: str, detailed: Path, *, reviewed=False) -> Path:
         pairs.append(pair_export.Pair(
             pair["page_id"], pair["number"], candidate_store.type_label(pair), status, pair["decision"],
         ))
-        used.update((no, ty))
+        used.add(no)
+        if not evidence.get("apartment_colour_match"):
+            used.add(ty)
     for pair, number, status in pair_export.rows(pairs, pages, registered, registered_sources):
         page = by_page[pair.page_id]
         rows.append((number, pair.family, _remark(status, page["file_name"], page["page_number"])))

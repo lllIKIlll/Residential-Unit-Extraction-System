@@ -22,7 +22,7 @@ MULTI = re.compile(
 )
 HEADER = re.compile(r"FLOOR\s*PLAN|平面图|\b(?:LEGEND|SCALE|REVISION|DRAWING NO|SHEET NO|DETAIL|TITLE)\b|图例|比例尺|图号|详图")
 ADDRESS_LEVEL = re.compile(
-    r"^LEVEL\s*\d+\s*,\s*\d+\s+.+?\b(?:STREET|ROAD|PLACE|AVENUE|"
+    r"^LEVEL\s*\d+(?:\s*,\s*|\s+)(?:\d+|ONE)\s+.+?\b(?:STREET|ROAD|PLACE|AVENUE|"
     r"PARADE|LANE|P\.?\s*O\.?\s+BOX)\b"
 )
 NON_TITLE = re.compile(r"\b(?:UNIT|TYPE|DIM|DOOR|WINDOW|STAIR|CORRIDOR|DETAIL|LEGEND|DRAWING NO|SHEET NO|SEE|REFER TO)\b|详图|图例|参见|图号")
@@ -39,9 +39,40 @@ SCOPE_TITLE = re.compile(
     r"\s*(?P<suffix>FLOORS?|LEVELS?)?\s*(?:FLOOR\s+PLAN|PLAN|平面图)?"
     r"(?:\s*[-–:]?\s*(?:TYPICAL|REPEATED|标准层|典型层|SUBPENTHOUSE|PENTHOUSE))?"
 )
-SPECIAL = {"ROOF PLAN": "ROOF", "ROOF FLOOR PLAN": "ROOF", "屋顶平面图": "ROOF",
-           "LOWER GROUND FLOOR PLAN": "LG", "UPPER GROUND FLOOR PLAN": "UG",
-           "MEZZANINE PLAN": "M", "MEZZANINE FLOOR PLAN": "M", "G/F FLOOR PLAN": "G"}
+NAMED_FLOORS = {
+    "GROUND": "G", "LOWER GROUND": "LG", "UPPER GROUND": "UG",
+    "MEZZANINE": "M", "ROOF": "ROOF", "ROOF TERRACE": "ROOF",
+}
+NAMED_TITLE = re.compile(
+    r"(?:LEVEL\s+)?(?P<name>LOWER GROUND|UPPER GROUND|GROUND|MEZZANINE|ROOF TERRACE|ROOF)"
+    r"(?:\s+(?:FLOOR|LEVEL))?(?:\s+PLAN|(?:\s+|\s*[-–—:]\s*)GENERAL ARRANGEMENT PLAN)?"
+)
+BASEMENT_TITLE = re.compile(
+    r"(?:(?:BASEMENT\s*(?:LEVEL\s*)?|LEVEL\s+B\s*)\d{1,3}(?:\s*(?:/F|FLOOR PLAN|PLAN))?"
+    r"|B\d{1,3}\s*(?:/F|FLOOR PLAN|PLAN)|地下\s*\d{1,3}\s*[楼层](?:平面图)?)"
+)
+CHINESE_LEVEL = re.compile(
+    r"(?P<basement>地下)?第?\s*(?P<number>[一二两三四五六七八九]?十[一二三四五六七八九]?"
+    r"|[一二两三四五六七八九])\s*[楼层](?:平面图)?"
+)
+
+
+def _chinese_floor(title: str) -> str | None:
+    match = CHINESE_LEVEL.fullmatch(title)
+    if not match:
+        return None
+    digits = dict(zip("一二两三四五六七八九", (1, 2, 2, 3, 4, 5, 6, 7, 8, 9), strict=True))
+    tens, separator, units = match["number"].partition("十")
+    value = (10 * digits.get(tens, 1) + digits.get(units, 0)) if separator else digits[tens]
+    return f'{"B" if match["basement"] else ""}{value}'
+
+
+DRAWING_PREFIX = re.compile(r"^(?!(?:LEVELS?|FLOORS?|BASEMENT)-)(?P<drawing>[A-Z]{1,6}(?:-\d+){1,4})(?:\s*[_–—]\s*|\s+-\s+|\s+)", re.I)
+GLOSSARY_FLOOR_LABELS = {
+    "TYPICAL": {"TYP"}, "LOWER GROUND": {"LG"}, "UPPER GROUND": {"UG"},
+    "GROUND FLOOR": {"GF"}, "GROUND LEVEL": {"GL"}, "MEZZANINE": {"MZ", "MEZZ"},
+    "ROOF LEVEL": {"RL", "RF"},
+}
 
 
 ARRANGEMENT_PLAN = re.compile(
@@ -103,7 +134,10 @@ def _code(match: re.Match) -> str:
 
 
 def _parse(text: str, settings: Settings, filename: bool = False) -> dict:
-    upper = normalize(text).upper().replace("_", " ")
+    upper = normalize(text).upper()
+    floor_name = DRAWING_PREFIX.sub("", upper) if filename else upper
+    named = NAMED_TITLE.fullmatch(floor_name)
+    upper = floor_name.replace("_", " ")
     if filename:
         upper = re.sub(r"(?<=\d)\s*-\s*(?=\d)", "-", upper)
         upper = re.sub(r"(?<!\d)-|-(?!\d)", " ", upper)
@@ -141,14 +175,23 @@ def _parse(text: str, settings: Settings, filename: bool = False) -> dict:
         title = True
     scope_text = BUILDING.sub("", upper).strip()
     coverage, members = _scope(scope_text)
-    basement = re.fullmatch(r"(?:BASEMENT\s*(?:LEVEL\s*)?|B)(\d{1,3})(?:\s*(?:/F|FLOOR PLAN|PLAN))?", scope_text)
-    if basement and (filename or not re.fullmatch(r"B\d+", scope_text)):
-        floors = [f"B{int(basement[1])}"]
+    basement = BASEMENT_TITLE.fullmatch(scope_text)
+    if chinese := _chinese_floor(scope_text):
+        floors = [chinese]
+    elif basement:
+        floors = [f'B{int(re.search(r"[0-9]+", scope_text)[0])}']
+    elif filename and (code := re.fullmatch(r"B(\d{1,3})", floor_name)):
+        floors = [f"B{int(code[1])}"]
+    if named and floor_name != named["name"]:
+        floors = [NAMED_FLOORS[named["name"]]]
+        title = True
+    elif named and named["name"] not in {"GROUND", "ROOF"}:
+        floors = [NAMED_FLOORS[named["name"]]]
     if coverage:
         floors = [coverage] if len(members) == 1 else []
         multi = typical or len(members) > 1
-    elif scope_text in SPECIAL:
-        floors = [SPECIAL[scope_text]]
+    elif scope_text in {"G/F FLOOR PLAN", "屋顶平面图"}:
+        floors = ["G" if scope_text.startswith("G/") else "ROOF"]
     return dict(text=text, floors=floors, buildings=buildings, multi=multi, header=title,
                 coverage=coverage, members=members,
                 unconfirmed_building_terms=ambiguous, **({"ffe_floor_code": furniture[1]} if furniture else {}))
@@ -156,24 +199,65 @@ def _parse(text: str, settings: Settings, filename: bool = False) -> dict:
 
 def plan_title_floor(lines):
     """Return floor codes from complete, standalone architectural plan titles."""
-    pattern = re.compile(r"(?:LEVEL\s+\d+\s+(?:FLOOR\s+)?PLAN|GROUND FLOOR PLAN)", re.I)
-    return {
-        floor for line in lines.values()
-        if (line.get("ffe_floor_code") or pattern.fullmatch(normalize(line["text"]))
-            or ARRANGEMENT_PLAN.fullmatch(normalize(line["text"])))
-        for floor in line["floors"]
-    }
+    pattern = re.compile(r"LEVEL\s+\d+\s+(?:FLOOR\s+)?PLAN")
+    floors = set()
+    for line in lines.values():
+        title = normalize(line["text"]).upper()
+        if (line.get("ffe_floor_code") or line.get("drawing_title_reference") or pattern.fullmatch(title)
+                or ARRANGEMENT_PLAN.fullmatch(title)
+                or (title.endswith(("PLAN", "平面图"))
+                    and (NAMED_TITLE.fullmatch(title) or BASEMENT_TITLE.fullmatch(title)))):
+            floors.update(line["floors"])
+    return floors
+
+
+ELEVATION_DATUM = re.compile(r"(?:AHD|RL|FFL|SSL)\s*[:=]?\s*[+-]?\d+(?:\.\d+)?", re.I)
+
+
+def _floor_reference(lines, block, number, label):
+    """Separate schedule groups and elevation datums from page titles."""
+    if (not label.endswith(("PLAN", "平面图"))
+            and block.isdecimal()
+            and normalize(lines.get(f"{int(block) - 1}:0", "")).upper() == "GUEST ROOM SCHEDULE"):
+        return "客房明细表分组"
+    preceding = lines.get(f"{block}:{number - 1}", "")
+    following = lines.get(f"{block}:{number + 1}", "")
+    if not following and block.isdecimal():
+        following = lines.get(f"{int(block) + 1}:0", "")
+    if not label.endswith(("PLAN", "平面图")) and any(ELEVATION_DATUM.fullmatch(normalize(t)) for t in (preceding, following)):
+        return "标高标记"
+    return None
 
 
 def detect(lines: dict[str, str], path: Path, settings: Settings) -> Location:
     """Prefer page titles while preserving ambiguity and the filename fallback."""
     page = {}
+    drawing = DRAWING_PREFIX.match(normalize(path.stem))
+    drawing_blocks = set()
+    if drawing:
+        drawing_blocks = {
+            int(block) for key, text in lines.items()
+            if (block := key.partition(":")[0]).isdecimal()
+            and normalize(text).upper() == drawing["drawing"].upper()
+        }
     for key, text in lines.items():
         info = _parse(text, settings)
         # Bare BASEMENT is also a common legend heading. Require title context
         # in the same native block and never infer a basement number.
         block, sep, line = key.partition(":")
         level_word = normalize(text).upper()
+        if sep and line.isdecimal():
+            previous = lines.get(f"{block}:{int(line) - 1}", "")
+            abbrev = normalize(previous).upper().rstrip(".:")
+            if abbrev in GLOSSARY_FLOOR_LABELS.get(level_word, ()):
+                info.update(floors=[], multi=False, coverage=None, members=[],
+                            glossary_abbreviation=previous)
+                page[key] = info
+                continue
+            if info["floors"] and (reference := _floor_reference(lines, block, int(line), level_word)):
+                info.update(floors=[], multi=False, coverage=None, members=[], floor_reference=reference)
+                page[key] = info
+                continue
         if sep and line.isdecimal() and level_word.startswith("LEVEL ") and not info["header"]:
             combined = text
             for n in range(int(line) + 1, int(line) + 3):
@@ -181,7 +265,9 @@ def detect(lines: dict[str, str], path: Path, settings: Settings) -> Location:
                 if following is None:
                     break
                 combined += " " + following
-                if ARRANGEMENT_PLAN.fullmatch(normalize(combined)):
+                label = normalize(combined)
+                if (ARRANGEMENT_PLAN.fullmatch(label)
+                        or (NAMED_TITLE.fullmatch(label.upper()) and label.upper().endswith("PLAN"))):
                     info = _parse(combined, settings)
                     break
         if sep and line.isdecimal() and re.fullmatch(r"LEVELS?|FLOORS?", level_word):
@@ -199,6 +285,9 @@ def detect(lines: dict[str, str], path: Path, settings: Settings) -> Location:
                     info["unnumbered_basement"] = True
                 info["header"] = True
                 info["preceding_title"] = previous
+        if (block.isdecimal() and info["floors"]
+                and any(int(block) + offset in drawing_blocks for offset in (-1, 0, 1))):
+            info["drawing_title_reference"] = drawing["drawing"]
         if (info.get("address_floor_reference")
                 or any(info[k] for k in ("floors", "buildings", "multi", "header",
                                         "unconfirmed_building_terms"))):

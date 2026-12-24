@@ -262,3 +262,86 @@ def test_auxiliary_annotations_merge_only_into_an_unambiguous_floor_plan():
     pages.append(page(6, "B GA.pdf", "3", "B", title="LEVEL 3 FLOOR PLAN"))
     pairs.append(Pair(6, "3.04", "STUDIO APT. 1", "待核"))
     assert [pair.page_id for pair, _, _ in rows(pairs, pages)] == [1, 2, 3, 4, 6]
+
+
+@pytest.mark.parametrize(("title", "code"), [
+    ("GROUND LEVEL", "G"),
+    ("LEVEL GROUND", "G"),
+    ("LOWER GROUND", "LG"),
+    ("UPPER GROUND LEVEL", "UG"),
+    ("MEZZANINE LEVEL", "M"),
+    ("ROOF LEVEL", "ROOF"),
+    ("LEVEL ROOF TERRACE -GENERAL ARRANGEMENT PLAN", "ROOF"),
+    ("BASEMENT LEVEL 02", "B2"),
+    ("LEVEL B02", "B2"),
+    ("B2 FLOOR PLAN", "B2"),
+    ("地下2层平面图", "B2"),
+    ("地下两层平面图", "B2"),
+    ("第十二层平面图", "12"),
+])
+def test_named_level_titles_in_pdf_and_drawing_filenames(title, code, settings):
+    loc = detect({"0:0": title}, Path("drawing.pdf"), settings)
+    assert (loc.floor, loc.source) == (code, "PDF_TITLE")
+    fallback = detect({}, Path(f"DA-110-011_ {title}.pdf"), settings)
+    assert (fallback.floor, fallback.source) == (code, "FILENAME")
+
+
+def test_glossary_typical_and_named_levels_do_not_override_title(settings):
+    lines = {"1:0": "TYP", "1:1": "Typical",
+             "1:2": "LG", "1:3": "Lower Ground",
+             "1:4": "UG", "1:5": "Upper Ground",
+             "2:0": "Level 7 ONE Oxford Street", "3:0": "Level 01",
+             "4:0": "For Coordination", "4:1": "DA-110-010", "6:0": "KEY PLAN:"}
+    loc = detect(lines, Path("DA-110-010_ Level 01.pdf"), settings)
+    assert (loc.floor, loc.source, loc.confidence) == ("1", "PDF_TITLE", settings.title_confidence)
+    assert loc.evidence["lines"]["1:1"]["glossary_abbreviation"] == "TYP"
+    assert loc.evidence["lines"]["1:3"]["floors"] == []
+    assert loc.evidence["lines"]["2:0"]["address_floor_reference"]
+
+
+def test_typical_glossary_cannot_remove_real_range_or_resolve_multiple_titles(settings):
+    lines = {"0:0": "TYP", "0:1": "Typical", "1:0": "LEVELS 6–8, 10, 12–14"}
+    loc = detect(lines, Path("drawing.pdf"), settings)
+    assert loc.floor is None
+    assert loc.evidence["members"] == [6, 7, 8, 10, 12, 13, 14]
+    lines["2:0"] = "LEVEL 9"
+    loc = detect(lines, Path("drawing.pdf"), settings)
+    assert loc.floor is None and "coverage" not in loc.evidence
+
+
+def test_glossary_and_title_on_distinct_pages(tmp_path):
+    from contextlib import closing
+    import pymupdf as fitz
+    from main import main
+    from src.database_manager import connect
+
+    original = tmp_path / "Coordinated drawings.pdf"
+    with fitz.open() as pdf:
+        for label in ("Level 01", "Upper Ground Level", "Basement Level 02", "LEVELS 6-8"):
+            page = pdf.new_page()
+            page.draw_rect((40, 200, 420, 500))
+            page.insert_textbox((40, 54, 150, 156), "TYP\nTypical\nLG\nLower Ground",
+                                fontsize=10, lineheight=1.15)
+            page.insert_text((70, 530), label, fontsize=15)
+        pdf.save(original)
+    db = tmp_path / "floor.sqlite"
+    assert main(["inspect", "--input", str(original), "--db", str(db),
+                 "--output", str(tmp_path), "--logs", str(tmp_path / "logs")]) == 0
+    with closing(connect(db)) as conn:
+        assert [r[0] for r in conn.execute("SELECT floor_id FROM pdf_pages ORDER BY page_number")] == [
+            "1", "UG", "B2", None
+        ]
+        assert conn.execute("SELECT json_extract(floor_evidence, '$.members') FROM pdf_pages "
+                            "WHERE page_number=4").fetchone()[0] == "[6,7,8]"
+
+
+@pytest.mark.parametrize("lines", [
+    {"4:0": "GUEST ROOM SCHEDULE", "5:0": "ROOM", "5:1": "GROUND LEVEL", "5:2": "GL.C.03"},
+    {"4:0": "GROUND LEVEL", "5:0": "AHD 114.200"},
+    {"4:0": "LEVEL B02", "4:1": "RL -12.350"},
+    {"4:0": "RL 32950", "4:1": "Level 03"},
+])
+def test_schedule_headings_and_elevation_datums_are_not_page_floors(lines, settings):
+    loc = detect(lines, Path("drawing.pdf"), settings)
+    assert loc.floor is None
+    assert any(line.get("floor_reference") for line in loc.evidence["lines"].values())

@@ -75,15 +75,27 @@ def save_pairs(db, page_id, entries, assignment, regions, walls, cfg):
         db.execute("INSERT INTO spatial_pairs VALUES (?,?,?,?,?)",
                    (page_id, i, j, "MANUAL_REVIEW", encode(evidence)))
 
-    types = [(i, c) for i, c in entries
-             if _family(c) and not c.hints.get("guest_room_number_text_id")]
+    swatches = {c.ids[0]: cid for cid, c in entries if c.hints.get("apartment_colour_swatch")}
+    for cid, number in entries:
+        if colour := number.hints.get("apartment_colour_match"):
+            family = swatches.get(colour["legend_text_id"])
+            if family is not None:
+                evidence = {"apartment_colour_match": colour,
+                            "manual_review_reasons": ["图例色块与户内卧室编号相符"]}
+                db.execute("INSERT INTO spatial_pairs VALUES (?,?,?,?,?)",
+                           (page_id, cid, family, "MANUAL_REVIEW", encode(evidence)))
+
+    types = [(i, c) for i, c in entries if _family(c)
+             and not c.hints.get("guest_room_number_text_id")
+             and not c.hints.get("apartment_colour_swatch")]
     type_index = STRtree([Point(*c.center) for _, c in types])
     wall_index = STRtree(walls)
     boundaries = {r.key: r.state for r in regions}
     ids = [
         (i, c)
         for i, c in entries
-        if not c.hints.get("ffe_room_tag_required") and (c.kind == "UNIT_ID" or (
+        if not c.hints.get("ffe_room_tag_required") and not c.hints.get("apartment_area_tag")
+        and (c.kind == "UNIT_ID" or (
             "UNIT_ID" in c.categories and not _family(c)
             and (c.hints.get("neighbors") or c.hints.get("residential_context"))
         ))

@@ -447,3 +447,42 @@ def test_numbered_studio_and_loft_labels_preserve_full_family(tmp_path):
     assert [(n, t) for n, t, _ in rows] == [
         ("1.05", "STUDIO APT. 2"), ("1.06", "LOFT APT. 1")
     ]
+
+
+def test_apartment_legend_reuses_swatch_only_with_local_bedroom_evidence(tmp_path):
+    pdf = tmp_path / "Colour plan.pdf"
+    one, two, plus = (0.9, 0.8, 0.6), (0.75, 0.4, 0.3), (0.66, 0.49, 0.4)
+    with fitz.open() as doc:
+        page = doc.new_page(width=680)
+        page.insert_text((65, 55), "LEVEL 2 FLOOR PLAN", fontsize=12)
+        for i, (family, colour) in enumerate([
+            ("1 Bed Apartment", one), ("2 Bed Apartment", two), ("2 Bed+ Apartment", plus),
+        ]):
+            y = 120 + i * 24
+            page.draw_rect((510, y, 526, y + 16), fill=colour)
+            page.insert_text((538, y + 12), family, fontsize=10)
+        for x, y, number, colour in [
+            (55, 145, "201", plus), (230, 145, "202", plus),
+            (55, 355, "203", None), (230, 355, "204", one),
+        ]:
+            page.draw_rect((x, y, x + 140, y + 145), fill=colour)
+            page.insert_textbox((x + 25, y + 46, x + 115, y + 86),
+                                f"{number}\n83 m²", fontsize=10, align=1, lineheight=1.05)
+            page.insert_text((x + 40, y + 104), "B1", fontsize=10)
+            page.insert_text((x + 85, y + 104), "B2", fontsize=10)
+        page.insert_text((70, 570), "299", fontsize=10)  # No area tag or fill.
+        doc.save(pdf)
+    db_path = tmp_path / "db.sqlite"
+    assert main(["match", "--input", str(pdf), "--db", str(db_path),
+                 "--output", str(tmp_path), "--logs", str(tmp_path / "logs")]) == 0
+    with closing(connect(db_path)) as db:
+        evidence = db.execute(
+            "SELECT DISTINCT type_id, decision FROM spatial_pairs "
+            "WHERE json_extract(evidence, '$.apartment_colour_match') IS NOT NULL"
+        ).fetchall()
+        assert len(evidence) == 1 and evidence[0]["decision"] == "MANUAL_REVIEW"
+    path = next((tmp_path / "excel").glob("*简易版.xlsx"))
+    with closing(load_workbook(path, read_only=True)) as book:
+        assert sorted(r[:2] for r in list(book.active.values)[1:]) == [
+            ("201", "2 Bed+ Apartment"), ("202", "2 Bed+ Apartment"), ("203", None), ("204", None)
+        ]

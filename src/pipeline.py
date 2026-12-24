@@ -10,7 +10,7 @@ from time import perf_counter
 import pymupdf as fitz
 
 from . import candidate_detector, candidate_store, dimension_analyzer, noise_filter
-from . import confidence, spatial
+from . import apartment_legend, confidence, spatial
 from .database_manager import encode, now, save_page, savepoint
 from .file_manager import digest, discover
 from .floor_detector import detect
@@ -263,6 +263,8 @@ class Batch:
                                     candidates, page.rect * page.derotation_matrix, self.rules, coverage,
                                     page_rotation=page.rotation
                                 )
+                            if self.match and check.status == Status.USABLE and coverage <= 0.4:
+                                apartment_legend.identify(page, items, candidates, location)
                             candidate_ids = candidate_store.save(self.db, page_id, candidates)
                             if getattr(self, "geometry", None):
                                 spatial.save_page(
