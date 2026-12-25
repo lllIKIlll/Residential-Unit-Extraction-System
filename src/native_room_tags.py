@@ -5,7 +5,7 @@ import re
 from collections import Counter, defaultdict
 from dataclasses import dataclass, replace
 
-from .candidate_detector import Candidate, Part, _bounds
+from .candidate_detector import AREA_LABEL, Candidate, Part, _bounds
 from .floor_detector import NUMBERED_PLAN_TITLE
 from .models import Location, TextObject
 
@@ -225,6 +225,35 @@ def _source_candidate(items: list[tuple[int, TextObject]], by_id: dict[int, Cand
     separator = "" if role == "UNIT_ID" else " "
     label = separator.join(obj.normalized for _, obj in source)
     return Candidate(parts, label, label, "UNKNOWN", {role}, _bounds(parts), primary.style)
+
+
+def describe_area_first(objects: list[TextObject], location: Location,
+                        rotation: int) -> list[NumberFirstTag]:
+    """Read native area, apartment type and building-prefixed room stacks."""
+    floor = location.floor
+    if location.source != "PDF_TITLE" or location.confidence is None or not (floor or "").isdecimal():
+        return []
+    tags = []
+    families = defaultdict(set)
+    for index, (area, family, number) in enumerate(zip(objects, objects[1:], objects[2:])):
+        if not (area.visible and family.visible and number.visible
+                and area.block == family.block == number.block
+                and (family.line, number.line) == (area.line + 1, area.line + 2)
+                and AREA_LABEL.fullmatch(area.normalized)
+                and re.fullmatch(r"(?:STUDIO|[1-9] BED) APT", family.normalized, re.I)):
+            continue
+        match = re.fullmatch(r"[A-Z](\d{1,3})\.(\d{2}[A-Z]?)", number.normalized, re.I)
+        if not match:
+            continue
+        if not any(_stacked(a, a.bbox, family, rotation) and _stacked(family, family.bbox, b, rotation)
+                   for a, b in ((area, number), (number, area))):
+            continue
+        tags.append(NumberFirstTag((index + 2,), (index + 1,), number.normalized, floor,
+                                   str(int(match[1])) == floor))
+        families[number.normalized].add(family.normalized.upper())
+    if len({tag.number for tag in tags if tag.floor_agrees}) < 3:
+        return []
+    return [replace(tag, conflicting_types=len(families[tag.number]) > 1) for tag in tags]
 
 
 def attach_number_first(candidates: list[Candidate], items: list[tuple[int, TextObject]],

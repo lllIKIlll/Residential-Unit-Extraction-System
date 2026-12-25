@@ -635,3 +635,21 @@ def test_split_arrangement_titles_with_coded_room_labels(tmp_path, title, prefix
         assert [r[:2] for r in list(book.active.values)[1:]] == [
             (f"{prefix}{i:02d}", family) for i, family in enumerate(residential, 1)
         ]
+
+
+def test_area_type_and_building_prefixed_number_match(tmp_path):
+    pdf = tmp_path / "Plan.pdf"
+    labels = [("A2.05", "2 BED APT"), ("B2.01", "1 BED APT"), ("D2.01", "STUDIO APT")]
+    with fitz.open() as doc:
+        page = doc.new_page()
+        page.draw_rect((40, 80, 500, 690))
+        page.insert_text((65, 55), "PLAN -LEVEL 02")
+        for i, (number, family) in enumerate([*labels, ("B3.01", "1 BED APT")]):
+            y = 120 + 100 * i
+            page.insert_textbox((100, y, 260, y + 60), f"81 m2\n{family}\n{number}",
+                                fontsize=10, align=1, lineheight=1.15)
+        doc.save(pdf)
+    assert main(["match", "--input", str(pdf), "--db", str(tmp_path / "run.sqlite"),
+                 "--output", str(tmp_path), "--logs", str(tmp_path / "logs")]) == 0
+    with closing(load_workbook(next((tmp_path / "excel").glob("*简易版.xlsx")), read_only=True)) as book:
+        assert [row[:2] for row in list(book.active.values)[1:]] == labels

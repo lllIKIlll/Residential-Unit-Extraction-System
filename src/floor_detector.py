@@ -85,6 +85,7 @@ FFE_PLAN = re.compile(
     r"FFE (?:FLOOR )?PLAN\s*[-–—]\s*(?P<level>BL|GL|L\s*\d{1,3})"
     r"(?:\s*[-–—]\s*(?:(?:OVERALL|(?:PART )?ZONE [A-Z0-9]+))?)?", re.I
 )
+LEVEL_PLAN_TITLE = re.compile(r"(?:FLOOR )?PLAN\s*[-–—]\s*LEVEL\s+(\d{1,3})", re.I)
 
 
 def ffe_level(text):
@@ -170,6 +171,9 @@ def _parse(text: str, settings: Settings, filename: bool = False) -> dict:
     if furniture:
         floors = [furniture[0]]
         title = True
+    if not filename and (level_plan := LEVEL_PLAN_TITLE.fullmatch(normalize(text))):
+        floors = [str(int(level_plan[1]))]
+        title = True
     scope_text = BUILDING.sub("", upper).strip()
     coverage, members = _scope(scope_text)
     arrangement = (ARRANGEMENT_PLAN.search(scope_text) if filename
@@ -208,7 +212,7 @@ def _parse(text: str, settings: Settings, filename: bool = False) -> dict:
                 **({"ffe_floor_code": furniture[1]} if furniture else {}))
 
 
-NUMBERED_PLAN_TITLE = re.compile(r"FLOOR PLAN\s*[-–—]\s*LEVEL\s+(\d{1,3})", re.I)
+NUMBERED_PLAN_TITLE = LEVEL_PLAN_TITLE
 
 
 def plan_title_floor(lines):

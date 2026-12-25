@@ -275,6 +275,9 @@ class Batch:
                                 number_first = native_room_tags.describe_number_first(
                                     objects, lines, location, page.rotation
                                 )
+                                number_first.extend(native_room_tags.describe_area_first(
+                                    objects, location, page.rotation
+                                ))
                                 native_room_tags.attach_number_first(candidates, items, number_first)
                             if self.analyze:
                                 noise_filter.filter_review_queue(
