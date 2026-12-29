@@ -1,4 +1,4 @@
-"""Three-column, read-only companion workbook for checking residential pairs."""
+"""Read-only companion workbook for checking residential pairs."""
 
 import json
 from pathlib import Path
@@ -58,7 +58,7 @@ def export(db, batch: str, detailed: Path, *, reviewed=False) -> Path:
                 if count == 2:
                     status = "已确认"
             number = None if ev.get("manual_number") else row["unit_id"]
-            rows.append((number, row["unit_type"], _remark(status, *(source or (None, None)))))
+            rows.append((number, row["unit_type"], _remark(status, *(source or (None, None))), row["floor"]))
             if number is not None:
                 registered.add((row["building"], row["floor"], number.casefold()))
                 if row["batch_id"] == batch and source:
@@ -112,9 +112,9 @@ def export(db, batch: str, detailed: Path, *, reviewed=False) -> Path:
         used.add(no)
         if not evidence.get("apartment_colour_match"):
             used.add(ty)
-    for pair, number, status in pair_export.rows(pairs, pages, registered, registered_sources):
+    for pair, number, floor, status in pair_export.rows(pairs, pages, registered, registered_sources):
         page = by_page[pair.page_id]
-        rows.append((number, pair.family, _remark(status, page["file_name"], page["page_number"])))
+        rows.append((number, pair.family, _remark(status, page["file_name"], page["page_number"]), floor))
     paired = registered | {
         key for pair in pairs
         if (key := unpaired_export.unit_scope(by_page[pair.page_id], pair.number)) is not None
@@ -132,6 +132,6 @@ def export(db, batch: str, detailed: Path, *, reviewed=False) -> Path:
         and "LEGEND" not in json.loads(row["candidate_categories"])
     ]
     rows.extend(unpaired_export.rows(labels, by_page, paired))
-    write_sheet(book, "住宅配对核对", "住宅号 房型编号 备注", rows, widths=(18, 20, 78))
+    write_sheet(book, "住宅配对核对", "住宅号 房型编号 备注 楼层", rows, widths=(18, 20, 78, 12))
     book.save(dest)
     return dest

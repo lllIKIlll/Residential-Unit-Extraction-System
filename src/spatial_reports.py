@@ -37,10 +37,11 @@ def sheets(db, batch, match):
     if match:
         yield (
             "Pair_Review",
-            "页面ID 住宅号候选ID 房型候选ID 状态 证据 文件 页码 住宅号 房型",
+            "页面ID 住宅号候选ID 房型候选ID 状态 证据 文件 页码 住宅号 房型 检测楼层",
             db.execute(
                 f"""SELECT s.page_id,m.number_id,m.type_id,m.decision,m.evidence,
-                          f.file_name,p.page_number,n.candidate_value,t.normalized_label
+                          f.file_name,p.page_number,n.candidate_value,t.normalized_label,
+                          CASE WHEN p.floor_confidence IS NOT NULL THEN p.floor_id END
                 {pages} JOIN spatial_pairs m USING(page_id)
                 JOIN text_candidates n ON n.candidate_id=m.number_id
                 JOIN text_candidates t ON t.candidate_id=m.type_id WHERE f.batch_id=?""",

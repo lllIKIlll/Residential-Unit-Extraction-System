@@ -463,9 +463,10 @@ def export(db, batch: str, output: Path, rules: dict, *, package: str | None = N
         ),
         (
             "Pair_Review",
-            "页面ID 住宅号候选ID 房型候选ID 决定 依据",
+            "页面ID 住宅号候选ID 房型候选ID 决定 依据 检测楼层",
             """
-          SELECT m.* FROM spatial_pairs m JOIN pdf_pages p USING(page_id)
+          SELECT m.*, CASE WHEN p.floor_confidence IS NOT NULL THEN p.floor_id END
+          FROM spatial_pairs m JOIN pdf_pages p USING(page_id)
           JOIN pdf_files f USING(file_id) WHERE f.batch_id=?""",
         ),
     ):

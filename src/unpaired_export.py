@@ -37,8 +37,8 @@ def rows(labels, pages, paired=()):
         key = unit_scope(page, number)
         if key is not None and key not in paired:
             groups[key].append((page, number))
-    for group in groups.values():
+    for (_, floor, _), group in groups.items():
         _, number = min(group, key=lambda item: (item[0]["file_name"], item[0]["page_number"]))
         locations = sorted({(item["file_name"], item["page_number"]) for item, _ in group})
         references = "、".join(f"{name} 第 {page_number} 页" for name, page_number in locations)
-        yield number, None, f"仅识别到住宅号，房型待核 · {references}"
+        yield number, None, f"仅识别到住宅号，房型待核 · {references}", floor

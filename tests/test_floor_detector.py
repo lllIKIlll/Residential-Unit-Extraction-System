@@ -165,11 +165,11 @@ def test_typical_suggestions_yield_to_independent_floor_plan():
                                    "coverage_source": "PDF_TITLE"})
     seventh = dict(common, page_id=2, floor_id="7", file_name="Level 7.pdf", floor_evidence={})
     source = [Pair(1, "6.01", "TYPE A1", "待核"), Pair(1, "6.02", "TYPE B1", "待核")]
-    assert [number for _, number, _ in rows(source, [typical, seventh])] == [
+    assert [number for _, number, _, _ in rows(source, [typical, seventh])] == [
         "6.01", "6.02", "8.01", "8.02",
     ]
     unsupported = [source[0], Pair(1, "WEST02", "TYPE B1", "待核")]
-    assert [number for _, number, _ in rows(unsupported, [typical])] == ["6.01", "WEST02"]
+    assert [number for _, number, _, _ in rows(unsupported, [typical])] == ["6.01", "WEST02"]
 
 
 def test_multipage_export_merges_identical_pair_but_keeps_distinct_floors_and_files():
@@ -188,8 +188,9 @@ def test_multipage_export_merges_identical_pair_but_keeps_distinct_floors_and_fi
         Pair(4, "AL01.01", "TYPE 1A-M", "自动配对", "PROVISIONAL"),
     ]
     result = list(rows(pairs, pages))
-    assert [pair.page_id for pair, _, _ in result] == [3, 4]
-    assert "第 3、14、26 页" in result[0][2]
+    assert [pair.page_id for pair, _, _, _ in result] == [3, 4]
+    assert [floor for _, _, floor, _ in result] == ["1", None]
+    assert "第 3、14、26 页" in result[0][3]
 
     pages[2]["floor_id"] = "2"
     assert len(list(rows(pairs, pages))) == 4
@@ -255,13 +256,13 @@ def test_auxiliary_annotations_merge_only_into_an_unambiguous_floor_plan():
         Pair(5, "3.04", "STUDIO APT. 1", "待核"),
     ]
     result = list(rows(pairs, pages))
-    assert [pair.page_id for pair, _, _ in result] == [1, 4, 5]
-    assert "A4201_ELEVATIONS_01.pdf 第 1 页" in result[0][2]
-    assert "Furniture Movement Plans.pdf 第 3 页" in result[0][2]
+    assert [pair.page_id for pair, _, _, _ in result] == [1, 4, 5]
+    assert "A4201_ELEVATIONS_01.pdf 第 1 页" in result[0][3]
+    assert "Furniture Movement Plans.pdf 第 3 页" in result[0][3]
 
     pages.append(page(6, "B GA.pdf", "3", "B", title="LEVEL 3 FLOOR PLAN"))
     pairs.append(Pair(6, "3.04", "STUDIO APT. 1", "待核"))
-    assert [pair.page_id for pair, _, _ in rows(pairs, pages)] == [1, 2, 3, 4, 6]
+    assert [pair.page_id for pair, _, _, _ in rows(pairs, pages)] == [1, 2, 3, 4, 6]
 
 
 @pytest.mark.parametrize(("title", "code"), [

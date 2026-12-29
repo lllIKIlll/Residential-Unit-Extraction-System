@@ -12,11 +12,13 @@ def make_style(numbers: list[str], families: list[str]) -> dict:
     """Validate example labels and keep their original case and leading zeros."""
     fields = {"unit_numbers": numbers, "unit_types": families}
     for key, values in fields.items():
-        if (not isinstance(values, list) or not values
+        if (not isinstance(values, list)
                 or any(not isinstance(value, str) or len(normalize(value)) < 2
                        or not any(char.isalnum() for char in value) for value in values)):
             raise ValueError(f"请填写有效的识别样式示例：{key}")
         fields[key] = list(dict.fromkeys(normalize(value) for value in values))
+    if not any(fields.values()):
+        raise ValueError("请至少填写一类识别样式示例")
     if any(not re.fullmatch(r"[A-Za-z0-9]+(?:[ ./-][A-Za-z0-9]+)*", value)
            or not re.search(r"[0-9]", value) for value in fields["unit_numbers"]):
         raise ValueError("住宅号示例须含数字，可包含英文字母、空格、点、斜杠和连字符")

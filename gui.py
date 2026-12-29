@@ -70,6 +70,52 @@ def artifacts(output_lines: list[str]) -> tuple[str | None, dict[str, Path]]:
     return batch, paths
 
 
+class RecognitionStyleDialog(simpledialog.Dialog):
+    """Edit a style with one or both kinds of example."""
+
+    MODES = ("住宅号和房型编号", "仅有住宅号", "仅有房型编号")
+
+    def __init__(self, parent, previous):
+        self.numbers = tk.StringVar(parent, value=", ".join(previous.get("unit_numbers", ())))
+        self.families = tk.StringVar(parent, value=", ".join(previous.get("unit_types", ())))
+        mode = 0 if not previous or (self.numbers.get() and self.families.get()) else (
+            1 if self.numbers.get() else 2
+        )
+        self.mode = tk.IntVar(parent, value=mode)
+        super().__init__(parent, title="识别样式")
+
+    def body(self, parent):
+        for index, label in enumerate(self.MODES):
+            ttk.Radiobutton(parent, text=label, variable=self.mode, value=index,
+                            command=self._update_fields).grid(row=0, column=index, sticky="w")
+        ttk.Label(parent, text="多个示例用逗号分隔。住宅号中的数字按位数匹配。").grid(
+            row=1, columnspan=3, sticky="w", pady=8,
+        )
+        ttk.Label(parent, text="住宅号").grid(row=2, column=0, sticky="w")
+        ttk.Label(parent, text="房型编号").grid(row=3, column=0, sticky="w")
+        self.number_entry = ttk.Entry(parent, textvariable=self.numbers, width=38)
+        self.family_entry = ttk.Entry(parent, textvariable=self.families, width=38)
+        self.number_entry.grid(row=2, column=1, columnspan=2, sticky="ew")
+        self.family_entry.grid(row=3, column=1, columnspan=2, sticky="ew")
+        self._update_fields()
+        return self.family_entry if self.mode.get() == 2 else self.number_entry
+
+    def _update_fields(self):
+        self.number_entry.configure(state="disabled" if self.mode.get() == 2 else "normal")
+        self.family_entry.configure(state="disabled" if self.mode.get() == 1 else "normal")
+
+    def validate(self):
+        mode = self.mode.get()
+        numbers = [] if mode == 2 else self.numbers.get().replace("，", ",").split(",")
+        families = [] if mode == 1 else self.families.get().replace("，", ",").split(",")
+        try:
+            self.result = make_style(numbers, families)
+        except ValueError as exc:
+            messagebox.showerror("识别样式", str(exc), parent=self)
+            return False
+        return True
+
+
 class Desktop:
     def __init__(self, root: tk.Tk):
         self.root = root
@@ -228,20 +274,9 @@ class Desktop:
         selected = self.recognition_style.get().strip()
         try:
             previous = read_style(Path(selected)) if selected else {}
-            numbers = simpledialog.askstring(
-                "住宅号样式", "输入住宅号示例，用逗号分隔。数字按位数匹配，其他字符按原样匹配。",
-                initialvalue=", ".join(previous.get("unit_numbers", ())), parent=self.root,
-            )
-            if numbers is None:
+            style = RecognitionStyleDialog(self.root, previous).result
+            if style is None:
                 return
-            families = simpledialog.askstring(
-                "房型词汇", "输入完整房型词组或编号，用逗号分隔。",
-                initialvalue=", ".join(previous.get("unit_types", ())), parent=self.root,
-            )
-            if families is None:
-                return
-            style = make_style(numbers.replace("，", ",").split(","),
-                               families.replace("，", ",").split(","))
             path = filedialog.asksaveasfilename(
                 parent=self.root, title="保存识别样式", defaultextension=".json",
                 filetypes=[("JSON", "*.json")],

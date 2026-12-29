@@ -190,10 +190,11 @@ def rows(pairs, pages, registered=(), registered_sources=()):
                     if has_other_plan(target, pid, building):
                         continue
                     if (building, target, number.casefold()) not in registered:
-                        yield pair, number, f'典型层展开待核：{evidence["coverage"]} 层，原图 {pair.number}；{pair.status}'
+                        yield pair, number, target, f'典型层展开待核：{evidence["coverage"]} 层，原图 {pair.number}；{pair.status}'
                 continue
             if (building, literal_floor, pair.number.casefold()) not in registered:
-                yield pair, pair.number, pair.status
+                detected = floor if page.get("floor_confidence") is not None else None
+                yield pair, pair.number, detected, pair.status
         if not template:
             continue
         for member in members[1:]:
@@ -203,7 +204,7 @@ def rows(pairs, pages, registered=(), registered_sources=()):
             for pair, label in zip(group, labels, strict=True):
                 number = f'{target.zfill(len(label["floor"]))}.{label["suffix"]}'
                 if (building, target, number.casefold()) not in registered:
-                    yield pair, number, (
+                    yield pair, number, target, (
                         f'典型层展开待核：{evidence["coverage"]} 层，'
                         f'原图 {pair.number}；{pair.status}'
                     )

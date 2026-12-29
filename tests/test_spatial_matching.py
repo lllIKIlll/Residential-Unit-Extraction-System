@@ -149,7 +149,7 @@ def test_temp_stability_overlap_and_real_number_history(plan):
     summary = export_simple(db, batch, folder / "Check.xlsx", reviewed=True)
     with closing(load_workbook(summary, read_only=True)) as book:
         rows = list(book["住宅配对核对"].values)
-        assert rows[0] == ("住宅号", "房型编号", "备注")
+        assert rows[0] == ("住宅号", "房型编号", "备注", "楼层")
         assert any(row[:2] == ("901", "TYPE A1") and row[2].startswith("已确认") for row in rows)
         assert any(row[0] is None and row[2].startswith("缺原图住宅号") for row in rows)
 
@@ -280,7 +280,7 @@ def test_exports_pairs_even_when_revisions_overlap(tmp_path, command, prefix):
     with closing(load_workbook(book_path, read_only=True)) as book:
         assert book.sheetnames == ["住宅配对核对"]
         header, *rows = book["住宅配对核对"].values
-        assert header == ("住宅号", "房型编号", "备注")
+        assert header == ("住宅号", "房型编号", "备注", "楼层")
         (row,) = rows
         assert row[:2] == ("901", "TYPE A1")
         assert revised.name in row[2] and first.name not in row[2]
@@ -336,11 +336,11 @@ def test_typical_export_suggests_floor_ids_without_changing_source_pairs(tmp_pat
     for path in (tmp_path / "excel", next(tmp_path.glob("Batch_*")) / "excel"):
         with closing(load_workbook(next(path.glob("*简易版.xlsx")), read_only=True)) as wb:
             rows = list(wb.active.values)[1:]
-            assert {(n, t) for n, t, _ in rows} == {
+            assert {row[:2] for row in rows} == {
                 (f"{floor}.{suffix}", f"{beds} BED")
                 for floor in (6, 7, 8) for suffix, beds in (("01", 2), ("02", 3))
             }
-            assert sum("典型层展开待核" in note for _, _, note in rows) == 4
+            assert sum("典型层展开待核" in note for _, _, note, *_ in rows) == 4
 
 
 def test_match_reports_explicit_units_without_inventing_family(tmp_path):
@@ -391,11 +391,11 @@ def test_discontinuous_floor_room_tags_and_shared_space(tmp_path):
                  "--output", str(tmp_path), "--logs", str(tmp_path / "logs")]) == 0
     with closing(load_workbook(next((tmp_path / "excel").glob("*简易版.xlsx")), read_only=True)) as book:
         rows = list(book.active.values)[1:]
-    assert sorted((n, t) for n, t, _ in rows) == [
+    assert sorted(row[:2] for row in rows) == [
         ("3.01", "TWIN SHARE"), ("3.02", "ENSUITE"), ("4.01", "TWIN SHARE"),
         ("7.01", "TWIN SHARE"), ("7.02", "ENSUITE"),
     ]
-    assert all("原图" in note for _, _, note in rows)
+    assert all("原图" in note for _, _, note, *_ in rows)
 
 
 def test_ffe_body_title_pairs_native_guest_room_stack(tmp_path):
@@ -444,7 +444,7 @@ def test_numbered_studio_and_loft_labels_preserve_full_family(tmp_path):
                  "--output", str(tmp_path), "--logs", str(tmp_path / "logs")]) == 0
     with closing(load_workbook(next((tmp_path / "excel").glob("*简易版.xlsx")), read_only=True)) as book:
         rows = list(book.active.values)[1:]
-    assert [(n, t) for n, t, _ in rows] == [
+    assert [row[:2] for row in rows] == [
         ("1.05", "STUDIO APT. 2"), ("1.06", "LOFT APT. 1")
     ]
 
@@ -688,3 +688,62 @@ def test_saved_recognition_style_matches_new_number_and_keeps_noise_out(tmp_path
         assert [tuple(row) for row in pairs] == [
             ("BLOCK A-102", "COURTYARD SUITE", "MANUAL_REVIEW"),
         ]
+
+
+def test_same_number_on_different_floors_in_pair_exports(tmp_path):
+    pdf = tmp_path / "multi-floor.pdf"
+    with fitz.open() as doc:
+        for floor in (1, 2):
+            page = doc.new_page()
+            page.draw_rect((40, 100, 320, 230), width=1)
+            page.insert_text((100, 55), f"LEVEL {floor} FLOOR PLAN")
+            page.insert_text((125, 146), "UNIT 101\nTYPE A1", fontsize=10)
+        doc.save(pdf)
+    assert main(["match", "--input", str(pdf), "--project", "site",
+                 "--db", str(tmp_path / "db.sqlite"), "--output", str(tmp_path),
+                 "--logs", str(tmp_path / "logs")]) == 0
+    detailed = next((tmp_path / "excel").glob("Match_*.xlsx"))
+    if detailed.stem.endswith("_简易版"):
+        detailed = detailed.with_name(detailed.stem.removesuffix("_简易版") + ".xlsx")
+    with closing(load_workbook(detailed, read_only=True)) as book:
+        header, *rows = book["Pair_Review"].values
+        assert header[-1] == "检测楼层"
+        assert [(row[header.index("住宅号")], row[-1]) for row in rows] == [("101", "1"), ("101", "2")]
+    from src.simple_excel import companion
+
+    with closing(load_workbook(companion(detailed), read_only=True)) as book:
+        header, *rows = book.active.values
+        assert header[-1] == "楼层"
+        assert [(row[0], row[-1]) for row in rows] == [("101", "1"), ("101", "2")]
+
+
+@pytest.mark.parametrize(("numbers", "families", "text", "hint"), [
+    (["101"], [], "102", "style_unit_number"),
+    ([], ["COURTYARD SUITE"], "COURTYARD SUITE", "style_unit_type"),
+])
+def test_single_field_recognition_style(tmp_path, numbers, families, text, hint):
+    from src.recognition_style import make_style, read_style, write_style
+
+    style = tmp_path / "style.json"
+    write_style(style, make_style(numbers, families))
+    assert read_style(style) == {"unit_numbers": numbers, "unit_types": families}
+    with pytest.raises(ValueError, match="至少"):
+        make_style([], [])
+    pdf = tmp_path / "plan.pdf"
+    with fitz.open() as doc:
+        page = doc.new_page()
+        page.draw_rect((40, 100, 320, 230), width=1)
+        page.insert_text((100, 55), "LEVEL 1 FLOOR PLAN")
+        page.insert_text((125, 146), text)
+        page.insert_text((50, 250), "DIMENSION 103")
+        doc.save(pdf)
+    dbfile = tmp_path / "db.sqlite"
+    assert main(["match", "--input", str(pdf), "--project", "site",
+                 "--db", str(dbfile), "--output", str(tmp_path),
+                 "--logs", str(tmp_path / "logs"), "--recognition-style", str(style)]) == 0
+    with closing(connect(dbfile)) as db:
+        details, = db.execute(
+            "SELECT details FROM text_candidates WHERE candidate_value=?", (text,)
+        ).fetchone()
+        assert json.loads(details)[hint]
+        assert db.execute("SELECT count(*) FROM spatial_pairs").fetchone()[0] == 0
