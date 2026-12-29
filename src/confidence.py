@@ -130,7 +130,8 @@ def save_page_scores(db, page_id, rules):
            LEFT JOIN spatial_regions s ON s.page_id=m.page_id AND s.region_key=n.region_key
            WHERE m.page_id=? AND m.decision IN ('PROVISIONAL','LABEL_GROUP')""", (page_id,)
     ).fetchall():
-        reasons = []
+        evidence = json.loads(pair["evidence"])
+        reasons = ["房号与显式房型跨文字块对齐"] if evidence.get("cross_block_room_label") else []
         for role, cid, label in (
             ("UNIT_ID", pair["number_id"], "住宅号"), ("UNIT_TYPE", pair["type_id"], "房型"),
         ):
@@ -139,7 +140,6 @@ def save_page_scores(db, page_id, rules):
         if pair["number_region"] != pair["type_region"] or pair["boundary_status"] != "CLOSED":
             reasons.append("缺同一闭合空间证据")
         if reasons:
-            evidence = json.loads(pair["evidence"])
             evidence["manual_review_reasons"] = reasons
             db.execute(
                 """UPDATE spatial_pairs SET decision='MANUAL_REVIEW',evidence=?

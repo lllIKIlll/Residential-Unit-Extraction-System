@@ -61,8 +61,6 @@ def test_review_cli_manual_number_and_retry(plan, tmp_path):  # noqa: F811
                 "人工住宅号": "0001",
                 "确认住宅用途": "YES",
                 "核对跨图重叠": "YES",
-                "复核人员": "reviewer",
-                "复核理由": "sample",
             },
         )
         book.save(path)
@@ -100,7 +98,7 @@ def test_review_stale_formula_and_final(plan):  # noqa: F811
     stale = package(db, folder)
     with closing(load_workbook(one)) as b:
         sh = b["Manual_Review"]
-        edit(sh, 2, {"人工决定": "UNSURE", "复核人员": "reviewer", "复核理由": "=1+1"})
+        edit(sh, 2, {"人工决定": "=1+1"})
         b.save(one)
     with pytest.raises(ValueError, match="公式"):
         review.import_workbook(db, one, cfg)
@@ -109,11 +107,11 @@ def test_review_stale_formula_and_final(plan):  # noqa: F811
         with closing(load_workbook(path)) as b:
             sh = b["Manual_Review"]
             for i in range(2, sh.max_row + 1):
-                edit(sh, i, {"人工决定": "EXCLUDE", "复核人员": "reviewer", "复核理由": "reviewed"})
+                edit(sh, i, {"人工决定": "排除"})
             edit(
                 b["Page_Review"],
                 2,
-                {"人工决定": "EXCLUDE", "复核人员": "reviewer", "复核理由": "非目标页"},
+                {"人工决定": "EXCLUDE"},
             )
             b.save(path)
     _, batch, rules = review.import_workbook(db, one, cfg)
@@ -137,8 +135,6 @@ def test_count_conflict_rolls_back(plan):  # noqa: F811
                 "确认楼栋": "A",
                 "确认楼层": "9",
                 "确认住宅数量": 2,
-                "复核人员": "reviewer",
-                "复核理由": "sample",
             },
         )
         book.save(path)
@@ -146,3 +142,23 @@ def test_count_conflict_rolls_back(plan):  # noqa: F811
         review.import_workbook(db, path, spatial.load_rules(ROOT / "config/spatial_rules.json"))
     assert db.execute("SELECT count(*) FROM review_events").fetchone()[0] == 0
     assert db.execute("SELECT count(*) FROM review_imports").fetchone()[0] == 0
+
+
+def test_manual_review_front_sheet_confirms_role_without_reason(plan):
+    db, folder = plan
+    path = package(db, folder)
+    with closing(load_workbook(path)) as book:
+        assert book.sheetnames[0] == book.active.title == "Manual_Review"
+        sheet = book.active
+        headers = {cell.value: cell.column for cell in sheet[1]}
+        assert headers["人工决定"] == 1
+        assert sheet.column_dimensions[sheet.cell(1, headers["复核ID"]).column_letter].hidden
+        assert not {"坐标", "人工确认值", "人工类别", "复核人员", "复核理由"} & headers.keys()
+        row = next(i for i in range(2, sheet.max_row + 1) if sheet.cell(i, headers["候选号"]).value == "901")
+        edit(sheet, row, {"人工决定": "确认住宅号"})
+        book.save(path)
+    review.import_workbook(db, path, spatial.load_rules(ROOT / "config/spatial_rules.json"))
+    event = db.execute("SELECT action, decision, reason FROM review_events").fetchone()
+    assert event["action"] == "CONFIRM"
+    assert '"value":"901"' in event["decision"]
+    assert event["reason"] == ""

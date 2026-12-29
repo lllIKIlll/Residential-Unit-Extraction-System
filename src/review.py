@@ -38,6 +38,12 @@ DWELLING_INPUT = (
     "复核人员",
     "复核理由",
 )
+QUICK_ACTIONS = {
+    "确认住宅号": ("CONFIRM", "UNIT_ID"),
+    "确认房型": ("CONFIRM", "UNIT_TYPE"),
+    "排除": ("EXCLUDE", None),
+    "待核": ("UNSURE", None),
+}
 ACTIONS = ("CONFIRM", "MODIFY", "EXCLUDE", "UNSURE")
 FINAL_ACTIONS = ("CONFIRM", "MODIFY", "EXCLUDE")
 
@@ -108,10 +114,15 @@ def _score_map(db, package):
     }
 
 
-def _editable(book, name, fixed, editable, rows, options, text_fields=()):
+def _editable(book, name, fixed, editable, rows, options, text_fields=(), *, input_first=False):
     """Style only input columns and limit dropdown choices; validate again on import."""
     fields = (*fixed, *editable)
-    data = [tuple(r) + (None,) * len(editable) for r in rows]
+    blanks = (None,) * len(editable)
+    if input_first:
+        fields = (*editable, *fixed)
+        data = [blanks + tuple(r) for r in rows]
+    else:
+        data = [tuple(r) + blanks for r in rows]
     if not data:
         data = [(None,) * len(fields)]
     if len(data) >= MAX_ROWS:
@@ -320,7 +331,7 @@ def export(db, batch: str, output: Path, rules: dict, *, package: str | None = N
                 batch,
                 project,
                 status,
-                "评分用于复核排序。绿色为空白输入栏。修改后使用 review-import。",
+                "从第一张表开始，在绿色下拉栏选择人工决定，保存后导入。",
             )
         ],
     )
@@ -338,89 +349,35 @@ def export(db, batch: str, output: Path, rules: dict, *, package: str | None = N
         "楼栋 楼层 房型 已确认数 PDF号数量 TEMP数量 TEMP列表 数量状态 待复核数量 未确定房型 备注",
         summary,
     )
-    options = {"人工决定": ACTIONS, "人工类别": ("UNIT_ID", "UNIT_TYPE")}
-    fixed = (
-        "复核ID",
-        "文件名",
-        "PDF页码",
-        "楼栋",
-        "楼层",
-        "原文",
-        "坐标",
-        "候选号",
-        "候选房型",
-        "空间ID",
-        "支持证据",
-        "冲突证据",
-        "号分",
-        "号等级",
-        "型分",
-        "型等级",
-        "原决定",
-        "当前人工值",
-        "疑点",
-        "复核分组",
-        "复核优先级",
-    )
+    visible = ("文件名", "PDF页码", "楼栋", "楼层", "原文", "候选号", "候选房型", "上次决定", "疑点")
+    fields = (*visible, "复核ID")
 
     def candidate_row(r):
-        cid = r["candidate_id"]
-        number = scores.get(("UNIT_ID", str(cid)), (None, None, None))
-        family = scores.get(("UNIT_TYPE", str(cid)), (None, None, None))
-        prior = events.get(("candidate", cid), {})
-        human = json.loads(prior.get("decision", "{}"))
-        focus = candidate_store.focus(
-            dict(
-                r,
-                candidate_categories=json.loads(r["candidate_categories"]),
-                details=json.loads(r["details"]),
-            )
-        )
-        if r["decision_status"] == "EXCLUDED":
-            priority = "规则排除"
-        elif focus in ("显式前缀", "前缀邻接", "描述邻接"):
-            priority = "优先核对"
-        elif focus.startswith("疑似干扰·"):
-            priority = "疑似干扰"
-        elif focus in ("尺寸链待核", "语义冲突"):
-            priority = "冲突核对"
-        else:
-            priority = "其他待核"
+        prior = events.get(("candidate", r["candidate_id"]), {})
         return (
-            cid,
-            r["file_name"],
-            r["page_number"],
-            r["building_id"],
-            r["floor_id"],
+            r["file_name"], r["page_number"], r["building_id"], r["floor_id"],
             " | ".join(x["raw"] for x in json.loads(r["sources"])),
-            r["source_bbox"],
             r["candidate_value"] if r["is_unit_candidate"] else None,
             candidate_store.type_label(r) if r["is_type_candidate"] else None,
-            r["region_key"],
-            r["positive_evidence"],
-            r["negative_evidence"],
-            *number[:2],
-            *family[:2],
-            prior.get("action"),
-            human.get("value"),
-            r["review_notes"],
-            focus,
-            priority,
+            prior.get("action"), r["exclusion_reason"] or r["review_notes"], r["candidate_id"],
         )
 
     for name, decision in (("Manual_Review", "REVIEW"), ("Exclusion_Log", "EXCLUDED")):
-        rows = [candidate_row(r) for r in sources.values() if r["decision_status"] == decision]
-        order = {"优先核对": 0, "冲突核对": 1, "其他待核": 2, "疑似干扰": 3, "规则排除": 4}
-        rows.sort(key=lambda r: (order[r[-1]], -max(r[12] or 0, r[14] or 0), r[0]))
+        rows = [r for r in sources.values() if r["decision_status"] == decision]
+        rows.sort(key=lambda r: (
+            events.get(("candidate", r["candidate_id"]), {}).get("action") in FINAL_ACTIONS,
+            -max((scores.get((role, str(r["candidate_id"])), (0,))[0] or 0)
+                 for role in ("UNIT_ID", "UNIT_TYPE")),
+            r["candidate_id"],
+        ))
         _editable(
-            book,
-            name,
-            fixed + ("规则排除原因",),
-            CANDIDATE_INPUT,
-            (r + (sources[r[0]]["exclusion_reason"],) for r in rows),
-            options,
-            ("人工确认值",),
+            book, name, fields, ("人工决定",), (candidate_row(r) for r in rows),
+            {"人工决定": tuple(QUICK_ACTIONS)}, input_first=True,
         )
+        book[name].column_dimensions[get_column_letter(len(fields) + 1)].hidden = True
+        book[name].freeze_panes = "B2"
+    book.move_sheet("Manual_Review", offset=-book.index(book["Manual_Review"]))
+    book.active = book["Manual_Review"]
     _editable(
         book,
         "Page_Review",
@@ -435,7 +392,7 @@ def export(db, batch: str, output: Path, rules: dict, *, package: str | None = N
             "文本层",
             "待核候选",
         ),
-        PAGE_INPUT,
+        PAGE_INPUT[:-2],
         (
             (
                 i,
@@ -481,7 +438,7 @@ def export(db, batch: str, output: Path, rules: dict, *, package: str | None = N
         book,
         "Dwelling_Decisions",
         (),
-        DWELLING_INPUT,
+        DWELLING_INPUT[:-2],
         (() for _ in range(max(30, len(details) + 10))),
         {
             "人工决定": ("CONFIRM", "RETIRE", "UNSURE"),
@@ -571,6 +528,11 @@ def _read(path: Path):
             rows = iter(sheet)
             headers = [cell.value for cell in next(rows)]
             ref_field = "复核ID" if kind == "candidate" else "页面ID"
+            quick = kind == "candidate" and "人工类别" not in headers
+            if quick:
+                fields = ("人工决定",)
+            elif kind != "candidate":
+                fields = tuple(k for k in fields if k not in ("复核人员", "复核理由") or k in headers)
             selected = fields if kind == "dwelling" else (*fields, ref_field)
             if any(headers.count(k) != 1 for k in selected):
                 raise ValueError(f"{name} 表头缺失或重复")
@@ -584,6 +546,17 @@ def _read(path: Path):
                     raise ValueError(f"{name} 第 {n} 行的输入含公式或错误值")
                 if vals["人工决定"] is None:
                     raise ValueError(f"{name} 第 {n} 行缺少人工决定")
+                if quick:
+                    choice = vals["人工决定"]
+                    if not isinstance(choice, str) or choice not in QUICK_ACTIONS:
+                        raise ValueError(f"{name} 第 {n} 行的人工决定无效")
+                    action, role = QUICK_ACTIONS[choice]
+                    vals.update({
+                        "人工决定": action, "人工类别": role, "人工确认值": None,
+                        "复核人员": None, "复核理由": None,
+                    })
+                vals.setdefault("复核人员", None)
+                vals.setdefault("复核理由", None)
                 result[kind].append(vals)
     return package, result
 
@@ -594,7 +567,7 @@ def _space_entry(row):
         raise ValueError("住宅操作须为 CONFIRM、RETIRE 或 UNSURE")
     item = {
         "action": action.lower(),
-        "note": dwellings._text(row["复核理由"], "复核理由"),
+        "note": _optional_text(row["复核理由"], "复核理由") or "Excel 复核未填写理由",
         "building": dwellings._text(row["楼栋"], "楼栋"),
         "floor": dwellings._text(row["楼层"], "楼层"),
         "space_key": dwellings._text(row["空间键"], "空间键"),
@@ -639,6 +612,10 @@ def _candidate_decision(row, original):
             "value": dwellings._text(value, "人工确认值"),
             "source": "MANUAL_UNVERIFIED",
         }
+    if row["复核人员"] is None and not original[
+        "is_unit_candidate" if role == "UNIT_ID" else "is_type_candidate"
+    ]:
+        raise ValueError("所选类别不在该行候选栏中，请核对原文")
     if value is not None and value != original["candidate_value"]:
         raise ValueError("确认值与原文不同，请使用 MODIFY")
     return {"role": role, "value": original["candidate_value"], "source": "PDF_TEXT"}
@@ -715,14 +692,17 @@ def import_workbook(
                         action,
                         encode(original),
                         encode(decision),
-                        dwellings._text(row["复核人员"], "复核人员"),
-                        dwellings._text(row["复核理由"], "复核理由"),
+                        _optional_text(row["复核人员"], "复核人员") or "Excel 复核",
+                        _optional_text(row["复核理由"], "复核理由") or "",
                         now(),
                     ),
                 )
         if data["dwelling"]:
             decisions = [_space_entry(r) for r in data["dwelling"]]
-            reviewers = {dwellings._text(r["复核人员"], "复核人员") for r in data["dwelling"]}
+            reviewers = {
+                _optional_text(r["复核人员"], "复核人员") or "Excel 复核"
+                for r in data["dwelling"]
+            }
             if len(reviewers) != 1:
                 raise ValueError("同一工作簿的住宅登记操作须由同一复核人员提交")
             entries = [r for r in decisions if r["action"] != "unsure"]

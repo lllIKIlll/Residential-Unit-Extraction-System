@@ -5,6 +5,7 @@ from collections import defaultdict
 
 from .floor_detector import plan_title_floor
 from .floor_review import is_secondary_plan
+from .room_number import ROOM_LABEL
 
 UNIT_NUMBER = re.compile(r"[A-Z0-9]+(?:[./-][A-Z0-9]+)*", re.I)
 
@@ -12,7 +13,8 @@ UNIT_NUMBER = re.compile(r"[A-Z0-9]+(?:[./-][A-Z0-9]+)*", re.I)
 def unit_scope(page, number):
     """Use full plan titles, excluding unnamed/conflicting and secondary views."""
     if is_secondary_plan(page) or not (
-        UNIT_NUMBER.fullmatch(number) and any(ch.isdigit() for ch in number)
+        (UNIT_NUMBER.fullmatch(number) and any(ch.isdigit() for ch in number))
+        or ROOM_LABEL.fullmatch(number)
     ):
         return None
     evidence = page["floor_evidence"]

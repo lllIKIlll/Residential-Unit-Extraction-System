@@ -286,6 +286,7 @@ class Batch:
                                 )
                             if self.match and check.status == Status.USABLE and not over_image_limit:
                                 apartment_legend.identify(page, items, candidates, location)
+                            allow_pairing = candidate_detector.apply_style_scope(candidates, self.rules)
                             candidate_ids = candidate_store.save(self.db, page_id, candidates)
                             if getattr(self, "geometry", None):
                                 spatial.save_page(
@@ -296,7 +297,7 @@ class Batch:
                                     candidate_ids,
                                     self.geometry,
                                     check.status == Status.USABLE and not over_image_limit,
-                                    self.match,
+                                    self.match and allow_pairing,
                                 )
                             confidence.save_page_scores(self.db, page_id, self.candidate_scoring)
                     except Exception as exc:

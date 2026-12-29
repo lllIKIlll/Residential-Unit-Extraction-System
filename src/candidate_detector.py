@@ -10,7 +10,7 @@ from typing import Iterable, Iterator, TypeVar
 
 from .models import Assessment, Status, TextObject
 from .recognition_style import matches_number
-from .room_number import ROOM_TAG
+from .room_number import ROOM_LABEL, ROOM_TAG
 from .text_extractor import normalize
 
 
@@ -179,7 +179,8 @@ def _pieces(
             offsets.append(offsets[-1] + len(c["c"]))
         cuts = {0, len(obj.characters)}
         if (tid in guest_types or NUMBERED_DWELLING_TYPE.fullmatch(obj.normalized)
-                or _style_family(obj.normalized, rules)):
+                or _style_family(obj.normalized, rules)
+                or matches_number(obj.normalized, rules.get("recognition_style", {}).get("unit_numbers", ()))):
             pieces.append(Part(tid, obj, 0, len(obj.characters)))
             continue
         for match in pattern.finditer(obj.raw):
@@ -556,3 +557,33 @@ def detect(items: list[tuple[int, TextObject]], check: Assessment, rules: dict, 
         if len(neighbors) > 1:
             c.negative.append("多个邻接语义标注，归属冲突")
     return out
+
+
+def apply_style_scope(candidates: list[Candidate], rules: dict) -> bool:
+    """Keep only the user-declared role in the review queue of a single-field drawing."""
+    mode = rules.get("recognition_style", {}).get("mode")
+    if mode not in ("unit_number_only", "unit_type_only"):
+        return True
+    number_only = mode == "unit_number_only"
+    target = "UNIT_ID" if number_only else "UNIT_TYPE"
+    other = "UNIT_TYPE" if number_only else "UNIT_ID"
+    for candidate in candidates:
+        if candidate.status != "REVIEW":
+            continue
+        if number_only:
+            supported = candidate.kind == target or candidate.hints.get("style_unit_number") or (
+                ROOM_LABEL.fullmatch(candidate.value)
+                and any(n["role"] == target for n in candidate.hints.get("neighbors", ()))
+            )
+        else:
+            supported = candidate.kind == target or bool(candidate.categories & {
+                "DWELLING_TYPE_WORD", "ROOM_FEATURE", "ROOM_DESCRIPTOR",
+            })
+        if candidate.kind == other or not supported:
+            candidate.status = "CONTEXT"
+            candidate.note = "保留原文，未纳入所选单类样式的复核"
+            continue
+        candidate.categories.discard(other)
+        candidate.hints["style_single_role"] = target
+        candidate.positive.append("用户声明图纸仅标注住宅号" if number_only else "用户声明图纸仅标注房型")
+    return False

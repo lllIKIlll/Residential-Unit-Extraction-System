@@ -8,6 +8,7 @@ from openpyxl import Workbook
 from . import candidate_store, dwellings, floor_review, pair_export, unpaired_export
 from .excel_exporter import write_sheet
 from .noise_filter import DRAWING_TYPE_LABEL
+from .room_number import ROOM_LABEL
 
 
 def companion(path: Path) -> Path:
@@ -119,18 +120,45 @@ def export(db, batch: str, detailed: Path, *, reviewed=False) -> Path:
         key for pair in pairs
         if (key := unpaired_export.unit_scope(by_page[pair.page_id], pair.number)) is not None
     }
-    labels = [
-        (row["page_id"], row["candidate_value"])
-        for row in db.execute(
-            """SELECT c.candidate_id,c.page_id,c.candidate_value,c.candidate_categories
+    labels = []
+    single_seen = set()
+    for row in db.execute(
+            """SELECT c.candidate_id,c.page_id,c.candidate_value,c.candidate_categories,c.candidate_type,c.details, c.normalized_label
                FROM text_candidates c JOIN pdf_pages p USING(page_id)
                JOIN pdf_files f USING(file_id)
-               WHERE f.batch_id=? AND c.candidate_type='UNIT_ID' AND c.decision_status='REVIEW'""",
+               WHERE f.batch_id=? AND c.decision_status='REVIEW'
+                 AND (c.candidate_type='UNIT_ID' OR c.candidate_value LIKE 'RM %'
+                      OR json_extract(c.details,'$.style_single_role') IS NOT NULL)
+               ORDER BY p.page_id, c.candidate_id""",
             (batch,),
-        )
-        if row["candidate_id"] not in used
-        and "LEGEND" not in json.loads(row["candidate_categories"])
-    ]
+        ):
+        if row["candidate_id"] in used or "LEGEND" in json.loads(row["candidate_categories"]):
+            continue
+        value, pid = row["candidate_value"], row["page_id"]
+        details = json.loads(row["details"])
+        role = details.get("style_single_role")
+        if role:
+            page = by_page.get(pid)
+            if not page or details.get("qualified_noise"):
+                continue
+            floor = page["floor_id"] if page["floor_confidence"] is not None else None
+            key = (role, row["candidate_id"])
+            if role == "UNIT_ID":
+                scope = unpaired_export.unit_scope(page, value)
+                if scope and scope in registered:
+                    continue
+                if scope:
+                    key = (role, scope)
+                number, family, status = value, None, "仅住宅号样式，待核"
+            else:
+                number, family, status = None, candidate_store.type_label(row), "仅房型样式，待核"
+            if key not in single_seen:
+                rows.append((number, family, _remark(status, page["file_name"], page["page_number"]), floor))
+                single_seen.add(key)
+        elif row["candidate_type"] == "UNIT_ID" or (
+            ROOM_LABEL.fullmatch(value) and any(n["role"] == "UNIT_ID" for n in details.get("neighbors", ()))
+        ):
+            labels.append((pid, value))
     rows.extend(unpaired_export.rows(labels, by_page, paired))
     write_sheet(book, "住宅配对核对", "住宅号 房型编号 备注 楼层", rows, widths=(18, 20, 78, 12))
     book.save(dest)

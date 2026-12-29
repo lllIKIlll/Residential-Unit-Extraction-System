@@ -8,7 +8,7 @@ from shapely.geometry import LineString, Point
 
 from .candidate_detector import NUMBERED_DWELLING_TYPE
 from .database_manager import encode
-from .room_number import ROOM_TAG
+from .room_number import ROOM_LABEL, ROOM_TAG
 
 
 def _family(candidate):
@@ -39,7 +39,10 @@ def _label_group(number, family, source_neighbor, descriptor):
     if custom:
         return not (number.hints.get("qualified_noise") or family.hints.get("qualified_noise"))
     if family.kind == "UNIT_TYPE":
-        return consecutive and (number.explicit or source_neighbor)
+        return (consecutive and (number.explicit or source_neighbor)) or (
+            source_neighbor and ROOM_LABEL.fullmatch(number.value) is not None
+            and dy*x - dx*y > 0 and not number.hints.get("qualified_noise")
+        )
     if NUMBERED_DWELLING_TYPE.fullmatch(family.label):
         return consecutive and descriptor and bool(ROOM_TAG.fullmatch(number.value))
     if ROOM_TAG.fullmatch(number.value) and consecutive and descriptor:
@@ -167,6 +170,9 @@ def save_pairs(db, page_id, entries, assignment, regions, walls, cfg):
             evidence["label_group"] = _label_group(
                 number, family, evidence["source_neighbor"], bool(descriptors.intersection(family.ids))
             )
+            if (evidence["label_group"] and not evidence["same_block"]
+                    and ROOM_LABEL.fullmatch(number.value)):
+                evidence["cross_block_room_label"] = True
             evidence["distance_pt"] = round(line.length, 3)
             evidence["label_separator"] = (
                 len(crossings) == 1 and evidence["label_group"]
@@ -196,6 +202,12 @@ def save_pairs(db, page_id, entries, assignment, regions, walls, cfg):
                 )
             ):
                 decision = "PROVISIONAL"
+            elif evidence.get("cross_block_room_label"):
+                decision = (
+                    "UNRESOLVED" if any(evidence[key] for key in (
+                        "duplicate_number_on_page", "conflicting_types", "legend_risk",
+                    )) else "LABEL_GROUP"
+                )
             elif evidence["label_group"] and not evidence["legend_risk"]:
                 decision = "LABEL_GROUP"
             else:

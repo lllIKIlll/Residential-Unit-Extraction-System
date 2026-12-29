@@ -718,15 +718,21 @@ def test_same_number_on_different_floors_in_pair_exports(tmp_path):
 
 
 @pytest.mark.parametrize(("numbers", "families", "text", "hint"), [
-    (["101"], [], "102", "style_unit_number"),
+    (["L1-A.01"], [], "L12-B.09", "style_unit_number"),
     ([], ["COURTYARD SUITE"], "COURTYARD SUITE", "style_unit_type"),
 ])
 def test_single_field_recognition_style(tmp_path, numbers, families, text, hint):
     from src.recognition_style import make_style, read_style, write_style
 
     style = tmp_path / "style.json"
+    legacy = tmp_path / "legacy.json"
+    legacy.write_text(json.dumps({"unit_numbers": numbers, "unit_types": families}), encoding="utf-8")
+    assert read_style(legacy) == make_style(numbers, families)
     write_style(style, make_style(numbers, families))
-    assert read_style(style) == {"unit_numbers": numbers, "unit_types": families}
+    assert read_style(style) == {
+        "mode": "unit_number_only" if numbers else "unit_type_only",
+        "unit_numbers": numbers, "unit_types": families,
+    }
     with pytest.raises(ValueError, match="至少"):
         make_style([], [])
     pdf = tmp_path / "plan.pdf"
@@ -735,6 +741,7 @@ def test_single_field_recognition_style(tmp_path, numbers, families, text, hint)
         page.draw_rect((40, 100, 320, 230), width=1)
         page.insert_text((100, 55), "LEVEL 1 FLOOR PLAN")
         page.insert_text((125, 146), text)
+        page.insert_text((125, 160), "TYPE Z1" if numbers else "UNIT 101", fontsize=10)
         page.insert_text((50, 250), "DIMENSION 103")
         doc.save(pdf)
     dbfile = tmp_path / "db.sqlite"
@@ -746,4 +753,45 @@ def test_single_field_recognition_style(tmp_path, numbers, families, text, hint)
             "SELECT details FROM text_candidates WHERE candidate_value=?", (text,)
         ).fetchone()
         assert json.loads(details)[hint]
+        opposite = "Z1" if numbers else "101"
+        assert db.execute("SELECT decision_status FROM text_candidates WHERE candidate_value=?",
+                          (opposite,)).fetchone()[0] == "CONTEXT"
         assert db.execute("SELECT count(*) FROM spatial_pairs").fetchone()[0] == 0
+    report = next((tmp_path / "excel").glob("*简易版.xlsx"))
+    with closing(load_workbook(report, read_only=True)) as book:
+        row, = list(book.active.values)[1:]
+        assert row[:2] == ((text, None) if numbers else (None, text))
+        assert row[3] == "1"
+
+
+def test_aligned_room_and_type_in_separate_pdf_blocks(tmp_path):
+    pdf = tmp_path / "level.pdf"
+    with fitz.open() as doc:
+        page = doc.new_page()
+        page.draw_line((90, 120), (300, 120), width=1)
+        page.insert_text((100, 55), "LEVEL 2 FLOOR PLAN")
+        for y, number, family in ((160, "RM 01", "TYPE 9"), (230, "RM 12 (S)", "TYPE 2")):
+            page.insert_text((110, y), number, fontsize=10, fontname="hebo")
+            page.insert_text((110, y + 14), family, fontsize=9)
+        page.insert_text((110, 310), "RM 24", fontsize=10)
+        page.insert_text((110, 331), "TYPE 8", fontsize=9)
+        page.insert_text((300, 400), "RM 25", fontsize=10)
+        doc.save(pdf)
+    dbfile = tmp_path / "db.sqlite"
+    assert main(["match", "--input", str(pdf), "--db", str(dbfile), "--output", str(tmp_path),
+                 "--logs", str(tmp_path / "logs")]) == 0
+    with closing(connect(dbfile)) as db:
+        pairs = db.execute(
+            "SELECT decision,evidence FROM spatial_pairs WHERE decision <> 'UNRESOLVED'"
+        ).fetchall()
+        assert len(pairs) == 2
+        for decision, evidence in pairs:
+            assert decision == "MANUAL_REVIEW"
+            assert json.loads(evidence)["cross_block_room_label"]
+    path = next((tmp_path / "excel").glob("*简易版.xlsx"))
+    with closing(load_workbook(path, read_only=True)) as book:
+        assert [(number, family, floor) for number, family, _, floor in list(book.active.values)[1:]] == [
+            ("RM 01", "TYPE 9", "2"),
+            ("RM 12 (S)", "TYPE 2", "2"),
+            ("RM 24", None, "2"),
+        ]

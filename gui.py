@@ -14,7 +14,7 @@ from pathlib import Path
 from tkinter import filedialog, font as tkfont, messagebox, simpledialog, ttk
 from uuid import UUID, uuid4
 
-from src.recognition_style import make_style, read_style, write_style
+from src.recognition_style import MODES as STYLE_MODES, make_style, read_style, write_style
 
 ROOT = Path(__file__).resolve().parent
 BG = "#eef3f7"
@@ -78,9 +78,7 @@ class RecognitionStyleDialog(simpledialog.Dialog):
     def __init__(self, parent, previous):
         self.numbers = tk.StringVar(parent, value=", ".join(previous.get("unit_numbers", ())))
         self.families = tk.StringVar(parent, value=", ".join(previous.get("unit_types", ())))
-        mode = 0 if not previous or (self.numbers.get() and self.families.get()) else (
-            1 if self.numbers.get() else 2
-        )
+        mode = STYLE_MODES.index(previous.get("mode", "both"))
         self.mode = tk.IntVar(parent, value=mode)
         super().__init__(parent, title="识别样式")
 
@@ -88,7 +86,7 @@ class RecognitionStyleDialog(simpledialog.Dialog):
         for index, label in enumerate(self.MODES):
             ttk.Radiobutton(parent, text=label, variable=self.mode, value=index,
                             command=self._update_fields).grid(row=0, column=index, sticky="w")
-        ttk.Label(parent, text="多个示例用逗号分隔。住宅号中的数字按位数匹配。").grid(
+        ttk.Label(parent, text="多个示例用逗号分隔。支持 101、L1-A.01 等住宅号示例。").grid(
             row=1, columnspan=3, sticky="w", pady=8,
         )
         ttk.Label(parent, text="住宅号").grid(row=2, column=0, sticky="w")
@@ -109,7 +107,7 @@ class RecognitionStyleDialog(simpledialog.Dialog):
         numbers = [] if mode == 2 else self.numbers.get().replace("，", ",").split(",")
         families = [] if mode == 1 else self.families.get().replace("，", ",").split(",")
         try:
-            self.result = make_style(numbers, families)
+            self.result = make_style(numbers, families, STYLE_MODES[mode])
         except ValueError as exc:
             messagebox.showerror("识别样式", str(exc), parent=self)
             return False
@@ -165,6 +163,7 @@ class Desktop:
 
         header = tk.Frame(root, background=INK, padx=24, pady=15)
         header.pack(fill="x")
+        ttk.Button(header, text="?", width=3, command=self._review_help).pack(side="right", anchor="n")
         tk.Label(header, text="住宅图纸配对", font=(font[0], 19, "bold"), background=INK,
                  foreground="white", anchor="w").pack(fill="x")
         tk.Label(header, text="从 PDF 提取住宅号与房型编号，导出 Excel 供复核",
@@ -263,6 +262,20 @@ class Desktop:
             parent=self.root, filetypes=[("SQLite", "*.sqlite3 *.sqlite *.db"), ("所有文件", "*")]
         ):
             self.database.set(value)
+
+    def _review_help(self):
+        messagebox.showinfo(
+            "如何复核",
+            "1. 运行提取后，打开结果列表中的「人工复核表」。\n\n"
+            "2. 在第一张 Manual_Review 表按文件名、页码和原文对照 PDF。"
+            "只需在最左列下拉选择「确认住宅号」「确认房型」「排除」或「待核」。"
+            "暂不处理可留空。\n\n"
+            "3. 保存 Excel，在「批次与复核」点「导入复核表」。"
+            "继续复核时请打开导入后生成的新表。\n\n"
+            "候选确认用于记录原文判定。需要登记住宅空间或核对整页数量时，"
+            "请使用工作簿中的进阶复核表。",
+            parent=self.root,
+        )
 
     def _pick_style(self):
         path = filedialog.askopenfilename(parent=self.root, filetypes=[("JSON", "*.json")])

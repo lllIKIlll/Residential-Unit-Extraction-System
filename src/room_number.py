@@ -4,6 +4,8 @@ import re
 
 ROOM_TAG = re.compile(r"(?P<prefix>\d{1,3}(?:\s*[-–,]\s*\d{1,3})*)\.(?P<suffix>\d{2}[A-Z]?)", re.I)
 
+ROOM_LABEL = re.compile(r"RM\s+\d+[A-Z]?(?:\s+\([A-Z0-9]+\))?", re.I)
+
 
 def covered_numbers(number, members):
     """Intersect a printed list or range with the drawing's floor list."""
