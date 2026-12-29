@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Iterable, Iterator, TypeVar
 
 from .models import Assessment, Status, TextObject
+from .recognition_style import matches_number
 from .room_number import ROOM_TAG
 from .text_extractor import normalize
 
@@ -32,8 +33,8 @@ def rules_from(path: Path) -> dict:
     if not isinstance(rules, dict):
         raise ValueError("识别规则须为 JSON 对象")
     rules.setdefault("page_edge_fraction", 0.08)
-    rules.setdefault("max_label_chars", 16)
-    thresholds.update(("page_edge_fraction", "max_label_chars"))
+    rules.pop("max_label_chars", None)  # Compatible with older rule files.
+    thresholds.add("page_edge_fraction")
     unexpected = rules.keys() ^ (thresholds | vocabulary)
     if unexpected:
         raise ValueError(f"识别配置字段不匹配 {sorted(unexpected)}")
@@ -50,8 +51,6 @@ def rules_from(path: Path) -> dict:
             raise ValueError(f"识别配置值无效 {key}")
     if (
         rules["page_edge_fraction"] >= 0.5
-        or type(rules["max_label_chars"]) is not int
-        or rules["max_label_chars"] < 2
         or rules["scale_error_fraction"] >= 1
         or rules["midpoint_fraction"] > 0.5
         or rules["bubble_min_em"] > rules["bubble_max_em"]
@@ -179,7 +178,8 @@ def _pieces(
         for c in obj.characters:
             offsets.append(offsets[-1] + len(c["c"]))
         cuts = {0, len(obj.characters)}
-        if tid in guest_types or NUMBERED_DWELLING_TYPE.fullmatch(obj.normalized):
+        if (tid in guest_types or NUMBERED_DWELLING_TYPE.fullmatch(obj.normalized)
+                or _style_family(obj.normalized, rules)):
             pieces.append(Part(tid, obj, 0, len(obj.characters)))
             continue
         for match in pattern.finditer(obj.raw):
@@ -320,11 +320,41 @@ def _join(parts: list[Part], mapping: dict, rules: dict) -> Iterator[tuple[list[
 
 
 BEDROOM_TYPE = re.compile(r"\d+\s*(?:BED|BR|BEDROOMS?|室|房)(?: (?:NORTH|SOUTH|EAST|WEST))?", re.I)
+DORM_STUDIO = r"(?:TWIN|QUEEN) (?:DORM|STUDIO)"
 DWELLING_TYPE = re.compile(
-    r"TWIN SHARE|PENTHH?OUSE|SUB[ -]?PENTHOUSE|STUDIO|DUPLEX|TRIPLEX|LOFT|MAISONETTE|"
+    rf"{DORM_STUDIO}|TWIN SHARE|PENTHH?OUSE|SUB[ -]?PENTHOUSE|STUDIO|DUPLEX|TRIPLEX|LOFT|MAISONETTE|"
     r"开间|复式|跃层|顶层公寓", re.I
 )
 ROOM_FEATURE = re.compile(r"DDA|EN[ -]?SUITE", re.I)
+
+
+def _style_family(label: str, rules: dict) -> bool:
+    return any(label.casefold() == sample.casefold()
+               for sample in rules.get("recognition_style", {}).get("unit_types", ()))
+
+
+def _multiline_families(parts: list[Part], rules: dict) -> Iterator[tuple[list[Part], str]]:
+    """Join known phrases across consecutive, aligned lines of one PDF block."""
+    lines = defaultdict(list)
+    for part in parts:
+        lines[part.obj.block, part.obj.line].append(part)
+    for (block, line), first in lines.items():
+        second = lines.get((block, line + 1), ())
+        if len(first) != 1 or len(second) != 1:
+            continue
+        a, b = first[0], second[0]
+        label = normalize(f"{a.raw} {b.raw}")
+        if not (
+            re.fullmatch(DORM_STUDIO, label, re.I)
+            or _style_family(label, rules)
+        ):
+            continue
+        x, y = a.obj.direction
+        u, v = b.obj.direction
+        delta, gap = _project(a.chars[0]["origin"], b.chars[0]["origin"], (x, y))
+        em = min(a.obj.size, b.obj.size)
+        if x*u + y*v >= 0.98 and abs(delta) <= em and 0.5 * em <= gap <= 1.8 * em:
+            yield [a, b], label
 
 
 def _classify(
@@ -345,6 +375,8 @@ def _classify(
     tags = {"UNKNOWN"}
     if AREA_LABEL.fullmatch(label):
         value, tags = label, {"AREA"}
+    elif _style_family(label, rules):
+        value, tags = label, {"UNIT_TYPE", "DWELLING_TYPE_WORD"}
     elif m and value and any(c.isalnum() for c in value):
         kind = mapping[m[1].upper()]
         tags = {kind}
@@ -365,6 +397,14 @@ def _classify(
     elif not m:
         kind, tags = "OTHER", {"OTHER"}
     candidate = Candidate(parts, label, value or label, kind, tags, _bounds(parts), style)
+    if "UNIT_TYPE" in tags and _style_family(value, rules):
+        candidate.hints["style_unit_type"] = True
+        candidate.positive.append("符合自定义房型词汇")
+    if "UNIT_ID" in tags and matches_number(
+        value, rules.get("recognition_style", {}).get("unit_numbers", ())
+    ):
+        candidate.hints["style_unit_number"] = True
+        candidate.positive.append("符合自定义住宅号样式，待上下文验证")
     if candidate.explicit:
         candidate.positive.append(f"显式前缀 {m[1]}")
         candidate.note = "需核对图例、上下文及空间归属"
@@ -429,9 +469,15 @@ def detect(items: list[tuple[int, TextObject]], check: Assessment, rules: dict, 
     )
     families = [part for part in parts if part.text_id in guest_types]
     parts = [part for part in parts if part.text_id not in guest_types]
+    multiline = list(_multiline_families(parts, rules))
+    consumed = {(part.text_id, part.start, part.end) for group, _ in multiline for part in group}
     out = [
         _classify(group, label, pattern, mapping, rules)
-        for group, label in [*_join(parts, mapping, rules), *area_lines]
+        for group, label in [
+            *_join([p for p in parts if (p.text_id, p.start, p.end) not in consumed],
+                   mapping, rules),
+            *area_lines, *multiline,
+        ]
     ]
     out.extend(_classify([part], QUOTED_TYPE.fullmatch(normalize(part.raw))[1], pattern, mapping, rules)
                for part in families)

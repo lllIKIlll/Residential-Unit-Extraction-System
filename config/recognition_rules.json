@@ -1,6 +1,5 @@
 {
   "page_edge_fraction": 0.08,
-  "max_label_chars": 16,
   "unit_prefixes": [
     "UNIT",
     "APT",

@@ -203,7 +203,6 @@ def filter_review_queue(candidates, page_bounds, cfg, image_coverage=0, *, page_
     if image_filter_applied is None:
         image_filter_applied = image_coverage > MAX_CANDIDATE_IMAGE_COVERAGE
     margin = cfg.get("page_edge_fraction", 0.08)
-    limit = cfg.get("max_label_chars", 16)
     for c in candidates:
         if c.status != "REVIEW" and not (image_filter_applied and c.status == "CONTEXT"):
             continue
@@ -219,12 +218,14 @@ def filter_review_queue(candidates, page_bounds, cfg, image_coverage=0, *, page_
             c.hints.get("image_backed_room_tag") or c.hints.get("image_backed_room_family")
         ):
             reasons.append(f"页面图片覆盖率 {image_coverage:.1%} 超过 {MAX_CANDIDATE_IMAGE_COVERAGE:.0%}")
-        verified_multiline = (c.hints.get("native_room_family") and len(c.parts) > 1
-                              and all(2 <= len(normalize(part.raw)) <= limit for part in c.parts))
-        if not 2 <= len(label) <= limit and not verified_multiline:
-            reasons.append(f"标注长度 {len(label)} 超出 2–{limit} 字符")
+        if len(label) == 1 and label.isalpha():
+            reasons.append("单字母标注")
         if angle > 15 + 1e-6:
             reasons.append(f"文字与水平夹角 {angle:.1f}° 超过 15°")
+        if not c.explicit and re.match(r"^(?:COPYRIGHT\b|©)", label, re.I):
+            reasons.append("版权标注")
+        if not c.explicit and re.match(r"^\d+\.\s+PREFINISHED\b", label, re.I):
+            reasons.append("编号材料说明")
         if DRAWING_TYPE_LABEL.fullmatch(label):
             reasons.append("图纸、标识或图例用语")
         if not c.explicit and ORDINARY_LABEL.fullmatch(label):

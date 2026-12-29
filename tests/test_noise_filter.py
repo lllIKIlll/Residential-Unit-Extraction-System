@@ -101,7 +101,7 @@ def test_noise_filter_groups(kind, label):
 
 
 @pytest.mark.parametrize(("label","x","excluded"), [
-    ("A",100,True), ("7",100,True), ("007",100,False), ("TYPE A",100,False),
+    ("A",100,True), ("7",100,False), ("007",100,False), ("TYPE A",100,False),
     ("0802",5,False), ("06. PREFINISHED METAL BALUSTRADE",100,True),
     ("Copyright © Woods Bagot 2018",100,True)])
 def test_project_screen(label,x,excluded):
@@ -175,11 +175,25 @@ def test_length_and_added_vocabulary():
         (80, 180, "DWELLING N-301"),
         (80, 220, "UNIT TYPE C1"),
         (80, 260, "SUB PENTHOUSE"),
+        (80, 300, "UNIT TYPE A1 / B1"),
+        (80, 340, "UNIT TYPE A"),
+        (80, 380, "A"),
+        (80, 420, "TWIN DORM"),
+        (80, 460, "Queen Studio"),
+        (80, 500, "TWIN STUDIO"),
+        (80, 540, "QUEEN DORM"),
     ])
     filter_review_queue(candidates, fitz.Rect(0, 0, 600, 800), {})
     by_label = {c.label: c for c in candidates}
     assert by_label["APARTMENT W-0102"].status == "REVIEW"
-    assert by_label["APARTMENT W-01023"].status == "EXCLUDED"
+    assert by_label["APARTMENT W-01023"].status == "REVIEW"
+    assert by_label["UNIT TYPE A1 / B1"].value == "A1 / B1"
+    assert by_label["UNIT TYPE A1 / B1"].status == "REVIEW"
+    assert by_label["UNIT TYPE A"].status == "REVIEW"
+    assert by_label["A"].status == "EXCLUDED"
+    for phrase in ("TWIN DORM", "Queen Studio", "TWIN STUDIO", "QUEEN DORM"):
+        assert "DWELLING_TYPE_WORD" in by_label[phrase].categories
+        assert by_label[phrase].status == "REVIEW"
     assert by_label["DWELLING N-301"].kind == "UNIT_ID"
     assert by_label["UNIT TYPE C1"].kind == "UNIT_TYPE"
     assert "DWELLING_TYPE_WORD" in by_label["SUB PENTHOUSE"].categories
@@ -247,4 +261,15 @@ def test_image_coverage_is_checked_independently_on_each_pdf_page(tmp_path):
         """).fetchall()
     assert [(i, json.loads(metrics)["image_coverage"], status) for i, metrics, status in pages] == [
         (1, 0.81, "EXCLUDED"), (2, 0.80, "REVIEW"), (3, 0.60, "REVIEW"), (4, 0.90, "REVIEW"),
+    ]
+
+
+def test_dorm_studio_family_spans_two_aligned_lines():
+    from src.noise_filter import filter_review_queue
+
+    candidates = run([(80, 100, "QUEEN\nSTUDIO")])
+    filter_review_queue(candidates, fitz.Rect(0, 0, 600, 800), {})
+    families = [c for c in candidates if "DWELLING_TYPE_WORD" in c.categories]
+    assert [(c.label, c.status, len(c.ids)) for c in families] == [
+        ("QUEEN STUDIO", "REVIEW", 2),
     ]

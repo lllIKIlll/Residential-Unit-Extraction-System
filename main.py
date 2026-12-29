@@ -8,6 +8,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from src.candidate_detector import rules_from
+from src.recognition_style import read_style
 from src.candidate_store import write_json
 from src.database_manager import connect, encode, now
 from src.models import Settings
@@ -53,6 +54,7 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument("--output", type=Path, default=ROOT / "output", help="报表目录")
     parser.add_argument("--db", type=Path, default=ROOT / "database/inspection.sqlite3")
     parser.add_argument("--config", type=Path, default=ROOT / "config/settings.json")
+    parser.add_argument("--recognition-style", type=Path, help="本批次使用的识别样式 JSON")
     parser.add_argument("--rules", type=Path, default=ROOT / "config/recognition_rules.json")
     parser.add_argument("--spatial-rules", type=Path, default=ROOT / "config/spatial_rules.json")
     parser.add_argument("--batch", help="目标批次 ID")
@@ -73,6 +75,12 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
 
 def run(args: argparse.Namespace, logger: logging.Logger, batch_id: str) -> int:
     """Mark incomplete batches explicitly even if report creation fails."""
+    def recognition_rules() -> dict:
+        rules = rules_from(args.rules)
+        if args.recognition_style:
+            rules["recognition_style"] = read_style(args.recognition_style)
+        return rules
+
     settings = Settings.load(args.config)
     if args.db.suffix.lower() == ".pdf":
         raise ValueError("不能使用 PDF 作为数据库")
@@ -113,7 +121,7 @@ def run(args: argparse.Namespace, logger: logging.Logger, batch_id: str) -> int:
                     args.project,
                     args.output,
                     settings,
-                    rules_from(args.rules),
+                    recognition_rules(),
                     spatial.load_rules(args.spatial_rules),
                     confidence.load(args.confidence_rules),
                     args.debug,
@@ -182,7 +190,7 @@ def run(args: argparse.Namespace, logger: logging.Logger, batch_id: str) -> int:
             print(dwellings.export(db, project, args.output / "excel"))
             return 0
         rules = (
-            rules_from(args.rules)
+            recognition_rules()
             if args.command in ("candidates", "analyze", "geometry", "match")
             else None
         )

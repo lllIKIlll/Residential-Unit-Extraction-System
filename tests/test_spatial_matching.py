@@ -653,3 +653,38 @@ def test_area_type_and_building_prefixed_number_match(tmp_path):
                  "--output", str(tmp_path), "--logs", str(tmp_path / "logs")]) == 0
     with closing(load_workbook(next((tmp_path / "excel").glob("*简易版.xlsx")), read_only=True)) as book:
         assert [row[:2] for row in list(book.active.values)[1:]] == labels
+
+
+def test_saved_recognition_style_matches_new_number_and_keeps_noise_out(tmp_path):
+    from src.recognition_style import make_style, read_style, write_style
+
+    style_path = tmp_path / "公司样式.json"
+    style = make_style(["101", "BLOCK A-101"], ["COURTYARD SUITE"])
+    write_style(style_path, style)
+    assert read_style(style_path) == style
+    pdf = tmp_path / "plan.pdf"
+    with fitz.open() as doc:
+        page = doc.new_page()
+        page.draw_rect((40, 100, 320, 230))
+        page.insert_text((125, 55), "LEVEL 1 FLOOR PLAN")
+        page.insert_text((125, 146), "COURTYARD SUITE\nBLOCK A-102", fontsize=10)
+        page.insert_text((125, 180), "DIMENSION 103", fontsize=10)
+        page.insert_text((420, 280), "001", fontsize=10)
+        doc.save(pdf)
+
+    dbfile = tmp_path / "style.sqlite"
+    assert main([
+        "match", "--input", str(pdf), "--db", str(dbfile),
+        "--project", "style", "--output", str(tmp_path),
+        "--logs", str(tmp_path / "logs"), "--recognition-style", str(style_path),
+    ]) == 0
+    with closing(connect(dbfile)) as db:
+        pairs = db.execute(
+            """SELECT n.candidate_value, f.candidate_value, p.decision
+               FROM spatial_pairs p
+               JOIN text_candidates n ON p.number_id=n.candidate_id
+               JOIN text_candidates f ON p.type_id=f.candidate_id"""
+        ).fetchall()
+        assert [tuple(row) for row in pairs] == [
+            ("BLOCK A-102", "COURTYARD SUITE", "MANUAL_REVIEW"),
+        ]

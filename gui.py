@@ -11,8 +11,10 @@ import threading
 import tkinter as tk
 from contextlib import closing
 from pathlib import Path
-from tkinter import filedialog, font as tkfont, messagebox, ttk
+from tkinter import filedialog, font as tkfont, messagebox, simpledialog, ttk
 from uuid import UUID, uuid4
+
+from src.recognition_style import make_style, read_style, write_style
 
 ROOT = Path(__file__).resolve().parent
 BG = "#eef3f7"
@@ -74,6 +76,7 @@ class Desktop:
         self.source = tk.StringVar()
         self.output = tk.StringVar(value=str(ROOT / "output"))
         self.project = tk.StringVar()
+        self.recognition_style = tk.StringVar()
         self.database = tk.StringVar(value=str(ROOT / "database" / "inspection.sqlite3"))
         self.batch = tk.StringVar()
         self.status = tk.StringVar(value="请选择要处理的 PDF。")
@@ -133,7 +136,10 @@ class Desktop:
                     ("选文件夹", self._pick_source_dir))
         self._field(extract, 1, "项目名称", self.project)
         self._field(extract, 2, "输出目录", self.output, ("选择目录", self._pick_output))
-        self._action(extract, "运行提取", primary=True).grid(row=3, column=1, sticky="w", pady=(8, 0))
+        self._field(extract, 3, "识别样式", self.recognition_style,
+                    ("选择", self._pick_style), ("新建或编辑", self._edit_style),
+                    ("停用", lambda: self.recognition_style.set("")))
+        self._action(extract, "运行提取", primary=True).grid(row=4, column=1, sticky="w", pady=(8, 0))
 
         self._field(review, 0, "批次 ID", self.batch)
         self._field(review, 1, "批次数据库", self.database, ("选择数据库", self._pick_database))
@@ -212,6 +218,42 @@ class Desktop:
         ):
             self.database.set(value)
 
+    def _pick_style(self):
+        path = filedialog.askopenfilename(parent=self.root, filetypes=[("JSON", "*.json")])
+        if path:
+            self.recognition_style.set(path)
+
+    def _edit_style(self):
+        """Collect examples and save a named, reusable JSON style."""
+        selected = self.recognition_style.get().strip()
+        try:
+            previous = read_style(Path(selected)) if selected else {}
+            numbers = simpledialog.askstring(
+                "住宅号样式", "输入住宅号示例，用逗号分隔。数字按位数匹配，其他字符按原样匹配。",
+                initialvalue=", ".join(previous.get("unit_numbers", ())), parent=self.root,
+            )
+            if numbers is None:
+                return
+            families = simpledialog.askstring(
+                "房型词汇", "输入完整房型词组或编号，用逗号分隔。",
+                initialvalue=", ".join(previous.get("unit_types", ())), parent=self.root,
+            )
+            if families is None:
+                return
+            style = make_style(numbers.replace("，", ",").split(","),
+                               families.replace("，", ",").split(","))
+            path = filedialog.asksaveasfilename(
+                parent=self.root, title="保存识别样式", defaultextension=".json",
+                filetypes=[("JSON", "*.json")],
+                initialfile=Path(selected).name if selected else "识别样式.json",
+                initialdir=str(Path(selected).parent) if selected else None,
+            )
+            if path:
+                write_style(Path(path), style)
+                self.recognition_style.set(path)
+        except (OSError, ValueError) as exc:
+            messagebox.showerror("识别样式", str(exc), parent=self.root)
+
     def start(self, command):
         if self.busy:
             return
@@ -231,6 +273,8 @@ class Desktop:
                 messagebox.showerror("缺少输入", "请选择 PDF 或文件夹，并填写项目名称。", parent=self.root)
                 return
             argv.extend(("--input", str(source), "--project", project))
+            if self.recognition_style.get().strip():
+                argv.extend(("--recognition-style", self.recognition_style.get().strip()))
         elif not database.is_file():
             messagebox.showerror("找不到数据库", "请选择保存该批次的 SQLite 数据库。", parent=self.root)
             return

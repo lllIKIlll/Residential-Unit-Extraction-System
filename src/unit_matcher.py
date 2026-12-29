@@ -24,13 +24,20 @@ def _label_group(number, family, source_neighbor, descriptor):
         return False
     x, y = number.obj.direction
     u, v = family.obj.direction
-    dx, dy = (b - a for a, b in zip(number.center, family.center, strict=True))
+    consecutive = (number.obj.block == family.obj.block
+                   and abs(number.obj.line - family.obj.line) == 1)
+    custom = number.hints.get("style_unit_number") and family.hints.get("style_unit_type")
+    if custom and not consecutive:
+        return False
+    start = number.parts[0].chars[0]["origin"] if custom else number.center
+    end = family.parts[0].chars[0]["origin"] if custom else family.center
+    dx, dy = (b - a for a, b in zip(start, end, strict=True))
     em = min(number.obj.size, family.obj.size)
     if (em <= 0 or x*u + y*v < 0.98 or abs(dx*x + dy*y) > em
             or not 0.4 * em <= abs(dy*x - dx*y) <= 1.8 * em):
         return False
-    consecutive = (number.obj.block == family.obj.block
-                   and abs(number.obj.line - family.obj.line) == 1)
+    if custom:
+        return not (number.hints.get("qualified_noise") or family.hints.get("qualified_noise"))
     if family.kind == "UNIT_TYPE":
         return consecutive and (number.explicit or source_neighbor)
     if NUMBERED_DWELLING_TYPE.fullmatch(family.label):
@@ -123,7 +130,8 @@ def save_pairs(db, page_id, entries, assignment, regions, walls, cfg):
         and not c.hints.get("native_room_tag")
         and (c.kind == "UNIT_ID" or (
             "UNIT_ID" in c.categories and not _family(c)
-            and (c.hints.get("neighbors") or c.hints.get("residential_context"))
+            and (c.hints.get("neighbors") or c.hints.get("residential_context")
+                 or c.hints.get("style_unit_number"))
         ))
     ]
     occurrences = Counter(c.value.casefold() for _, c in ids)

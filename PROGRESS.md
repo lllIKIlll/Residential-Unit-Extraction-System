@@ -168,3 +168,9 @@ Approved Architectural Plans 第 9 页两个标题均归入 6–30 层，第 12 
 ### AJC A2012 Level 02
 
 - 复跑本次上传的原始 PDF。原生图签确认第 2 层，简易表输出 58 条待核配对，包含 32 条 STUDIO APT、6 条 1 BED APT、16 条 2 BED APT 和 4 条 3 BED APT。
+
+## 新图纸候选与自定义识别样式
+
+取消候选长度上限，保留孤立单字母筛查。内置 TWIN DORM、QUEEN STUDIO、TWIN STUDIO 和 QUEEN DORM，支持同一块内的对齐分行。桌面可保存和选用样式 JSON，命令行使用 `--recognition-style`。样式从住宅号示例推导数字位数，房型示例按完整词组识别。样式命中及配对保留复核证据。
+
+运行 `python -m pytest -q`，231 项通过。合成 PDF 验证了复合房型保留、分行房型合并、样式文件读写和命令行复核配对。真实图纸泛化表现及桌面交互尚未实测。
